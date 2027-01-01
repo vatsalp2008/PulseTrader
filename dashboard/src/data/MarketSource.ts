@@ -5,11 +5,16 @@ export interface FeedHandlers {
   onAnomalies(rows: Anomaly[]): void
   onHealth(health: Health): void
   onConnected(connected: boolean): void
+  /**
+   * A recording jumped to another point, so everything received so far is void.
+   * At that point, metrics had last arrived `quietMs` ago.
+   */
+  onRewind(quietMs: number): void
 }
 
 /**
  * Where the dashboard's data comes from. The panels and store only know this
- * interface, so a recorded session can later stand in for the live API.
+ * interface, so a recorded session (src/demo) can stand in for the live API.
  */
 export interface MarketSource {
   symbols(): Promise<SymbolSummary[]>

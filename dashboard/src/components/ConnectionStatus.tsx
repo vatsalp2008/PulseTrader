@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { DEMO } from '../demo/replay'
 import { useMarket } from '../store/marketStore'
 
 const STALE_MS = 10_000
@@ -20,10 +21,12 @@ export function useFeed(): { feed: Feed; quietSeconds: number } {
 
 export function ConnectionStatus({ feed, quietSeconds }: { feed: Feed; quietSeconds: number }) {
   const { icon, color, text } = {
-    live: { icon: '●', color: 'text-good', text: 'Live' },
+    live: { icon: '●', color: 'text-good', text: DEMO ? 'Replaying' : 'Live' },
     waiting: { icon: '○', color: 'text-ink-2', text: 'Waiting for data' },
     stale: { icon: '▲', color: 'text-warning', text: `Stale: no new data for ${quietSeconds}s` },
-    offline: { icon: '✕', color: 'text-critical', text: 'Disconnected, reconnecting…' },
+    offline: DEMO
+      ? { icon: '○', color: 'text-ink-2', text: 'Loading the recording…' }
+      : { icon: '✕', color: 'text-critical', text: 'Disconnected, reconnecting…' },
   }[feed]
   return (
     <p role="status" className="flex items-center gap-2 rounded-full border border-line bg-surface px-3 py-1 text-sm">

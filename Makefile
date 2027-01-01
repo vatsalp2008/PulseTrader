@@ -21,7 +21,7 @@ TOPICS := raw-trades:8 processed-trades:8 anomaly-alerts:3 dead-letter-queue:1
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down reset topics ps logs simulate jobs api dashboard test lag health aggregate detector-eval jobs-stop schema golden bad-messages chaos bench-queries
+.PHONY: help up down reset topics ps logs simulate jobs api dashboard test lag health aggregate detector-eval jobs-stop schema golden bad-messages chaos bench-queries demo demo-record
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -82,6 +82,12 @@ api: ## Start the FastAPI + WebSocket server
 
 dashboard: ## Start the React dev server
 	cd dashboard && npm install && npm run dev
+
+demo: ## Show the recorded demo (needs nothing else running)
+	cd dashboard && npm install && npm run dev:demo
+
+demo-record: ## Record a new demo during a failure test (about 4 minutes, after an hour of running)
+	$(UV_RUN) python -m demo.record
 
 test: ## Run the Python, Java and dashboard test suites
 	$(UV_RUN) pytest tests -q

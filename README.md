@@ -4,6 +4,8 @@
 
 PulseTrader ingests simulated market trade events, processes them in real time with Apache Flink (windowed VWAP / volume / z-score aggregation + statistical anomaly detection), persists metrics to TimescaleDB, and streams live updates to a React dashboard over WebSocket. It mirrors the streaming-risk architecture used at trading and fintech firms — without a live brokerage API.
 
+**[Open the demo](https://vatsalp2008.github.io/PulseTrader/)**: a recorded session, replayed in the real dashboard. It includes a Flink worker being killed and recovering.
+
 ![Dashboard showing live prices, a VWAP chart with anomaly markers, a volume heatmap, the anomaly feed and pipeline health](docs/dashboard.png)
 
 ---
@@ -93,6 +95,7 @@ pulsetrader/
 ├── infra/          docker-compose, TimescaleDB init, Prometheus + Grafana config
 ├── tests/          pytest suites for the Python services, and the failure test (make chaos)
 ├── benchmarks/     database query benchmark
+├── demo/           records a session for the demo
 ├── docs/           architecture decision records and screenshots
 └── Makefile        reproducible dev workflow
 ```
@@ -142,6 +145,12 @@ Grafana is at http://localhost:13000 (no login) and Prometheus at http://localho
 ![Grafana dashboard with throughput, lag, delay, checkpoints, load and memory](docs/grafana.png)
 
 Prometheus scrapes Flink directly, and the API's `/metrics` for what the health panel shows. Five alert rules cover a stopped stage, a growing backlog, stale data, an unreachable service and trades dropped as late. They are tested with `promtool` as part of `make test`. Alerts appear in Grafana and Prometheus but are not sent anywhere.
+
+### Recorded demo
+
+`make demo` shows the dashboard without the pipeline: Kafka, Flink and the database aren't needed. It replays what the API really sent during a run of the failure test, with the original timing, and says on the page that it is a recording. You can watch the worker being killed, results stopping, and the gap filling in after recovery.
+
+The panels are the same code as the live dashboard; only the data source differs ([`replay.ts`](dashboard/src/demo/replay.ts)). `make demo-record` makes a new recording, and saves it only if the failure test passes. It is published to GitHub Pages whenever the dashboard changes on `main` ([workflow](.github/workflows/demo.yml)).
 
 ### Stream processing
 

@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import { liveSource } from '../data/liveSource'
 import type { MarketSource } from '../data/MarketSource'
+import { recordedSource } from '../demo/recorded'
+import { DEMO } from '../demo/replay'
 import type { Anomaly, Health, Metric, Range, SymbolSummary } from '../types'
 
 export const RANGE_MS: Record<Range, number> = { '1m': 60_000, '5m': 300_000, '1h': 3_600_000 }
@@ -162,6 +164,8 @@ export function createMarketStore(source: MarketSource) {
           },
           onAnomalies: addAnomalies,
           onHealth: (health) => set({ health }),
+          onRewind: (quietMs) =>
+            set({ recent: {}, series: [], volume: [], anomalies: [], lastUpdate: Date.now() - quietMs }),
           onConnected: (connected) => {
             set({ connected })
             if (connected) void loadHistory()
@@ -176,4 +180,4 @@ export function createMarketStore(source: MarketSource) {
   })
 }
 
-export const useMarket = createMarketStore(liveSource)
+export const useMarket = createMarketStore(DEMO ? recordedSource : liveSource)

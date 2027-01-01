@@ -17,6 +17,7 @@ dependency-reduced-pom.xml
 # ---- Node / React ----
 dashboard/node_modules/
 dashboard/dist/
+dashboard/dist-demo/
 dashboard/.vite/
 *.local
 

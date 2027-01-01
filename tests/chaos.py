@@ -18,7 +18,9 @@ import sys
 import time
 import uuid
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
+from typing import NamedTuple
 
 import psycopg2
 from confluent_kafka import Consumer, Producer, TopicPartition
@@ -32,6 +34,17 @@ WORKER = "pulsetrader-taskmanager"
 RAW, PROCESSED, DEAD_LETTERS = config.RAW_TRADES_TOPIC, "processed-trades", "dead-letter-queue"
 RECOVERY_TIMEOUT = 150
 Offsets = dict[int, int]
+
+
+class Result(NamedTuple):
+    trades: int
+    windows: int
+    malformed: int
+    problems: dict[str, int]    # what was checked, and how many failed
+
+    @property
+    def passed(self) -> bool:
+        return self.trades > 0 and not any(self.problems.values())
 
 
 def end_offsets(topic: str) -> Offsets:
@@ -101,7 +114,8 @@ def docker(action: str) -> None:
     subprocess.run(["docker", action, WORKER], check=True, capture_output=True)
 
 
-def main() -> None:
+def run(on_step: Callable[[str], None] = lambda step: None) -> Result:
+    """`on_step` is told when each part of the test happens (see demo/record.py)."""
     registry = SchemaRegistryClient({"url": config.SCHEMA_REGISTRY_URL})
     latest = registry.get_latest_version(f"{RAW}-value")
     producer, sent_bad = Producer({"bootstrap.servers": config.KAFKA_BOOTSTRAP}), Counter()
@@ -118,13 +132,16 @@ def main() -> None:
     if not stored_windows(t1 - 20_000, t1):
         raise SystemExit("No recent results in the database. Run `make simulate` and `make jobs` first.")
 
+    on_step("malformed")
     send_bad_messages()
     time.sleep(5)
     print("killing the Flink worker", flush=True)
+    on_step("killed")
     docker("kill")
     send_bad_messages()
     time.sleep(6)
     docker("start")
+    on_step("restarted")
     send_bad_messages()
     print("worker restarted, waiting for the jobs to catch up", flush=True)
 
@@ -140,6 +157,7 @@ def main() -> None:
     print(f"results resumed {time.time() - restarted:.0f}s after the worker came back", flush=True)
     t2 = int(time.time() + 1) * 1000    # include the trades handled while catching up
     wait_for_windows_after(t2)
+    on_step("caught_up")
     time.sleep(2)                   # let the normalizer commit its last transaction
 
     with ProcessPoolExecutor(2) as pool:
@@ -150,17 +168,21 @@ def main() -> None:
     rejected = Counter(letter["reason"] for letter in read(DEAD_LETTERS, before[DEAD_LETTERS]))
 
     wrong = sum(expected.get(k) != stored.get(k) for k in expected.keys() | stored.keys())
-    checks = {
+    return Result(len(ids), len(expected), sent_bad.total(), {
         "trades lost": len(ids.keys() - processed.keys()),
         "trades duplicated": sum(n > 1 for n in processed.values()),
         "trades that were never sent": len(processed.keys() - ids.keys()),
         "windows stored wrongly": wrong,
         "malformed messages unaccounted for": ((sent_bad - rejected) + (rejected - sent_bad)).total(),
-    }
-    print(f"\n{len(ids):,} trades, {len(expected):,} windows, {sent_bad.total()} malformed messages")
-    for name, count in checks.items():
+    })
+
+
+def main() -> None:
+    result = run()
+    print(f"\n{result.trades:,} trades, {result.windows:,} windows, {result.malformed} malformed messages")
+    for name, count in result.problems.items():
         print(f"  {'FAIL' if count else 'ok  '} {count:>6,} {name}")
-    sys.exit(1 if any(checks.values()) or not ids else 0)
+    sys.exit(0 if result.passed else 1)
 
 
 if __name__ == "__main__":

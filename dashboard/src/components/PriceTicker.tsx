@@ -1,4 +1,5 @@
 import { ALERTS, amount, percent, price } from '../format'
+import { DEMO } from '../demo/replay'
 import { ms, useMarket } from '../store/marketStore'
 import { Card } from './Card'
 
@@ -79,7 +80,9 @@ export function PriceTicker() {
       </div>
       {rows.length === 0 && (
         <p className="px-4 py-8 text-center text-sm text-ink-2">
-          No trades yet. Start the simulator and the Flink jobs with <code>make simulate</code> and <code>make jobs</code>.
+          {DEMO ? 'Loading…' : (
+            <>No trades yet. Start the simulator and the Flink jobs with <code>make simulate</code> and <code>make jobs</code>.</>
+          )}
         </p>
       )}
     </Card>

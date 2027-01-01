@@ -4,7 +4,9 @@ import { defineConfig } from 'vite'
 
 const api = process.env.API_URL ?? 'http://localhost:18000'
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  base: './', // works from any path, such as the demo's
+  publicDir: mode === 'demo' && 'src/demo/public', // the recording
   plugins: [react(), tailwindcss()],
   server: {
     port: 15173, // not Vite's default, which other local projects often use
@@ -14,4 +16,4 @@ export default defineConfig({
       '/ws': { target: api, ws: true },
     },
   },
-})
+}))
