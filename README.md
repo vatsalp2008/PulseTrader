@@ -19,7 +19,7 @@ PulseTrader ingests simulated market trade events, processes them in real time w
       ▼
 [Apache Flink — Java 17]
   ├── Trade Normalizer        validate · enrich (notional) · route invalid → DLQ
-  ├── Windowed Aggregator     1s / 5s / 1m tumbling windows → VWAP, count, buy/sell ratio, z-scores
+  ├── Windowed Aggregator     1s / 5s / 1m tumbling windows → VWAP, volume, count, buy/sell ratio
   └── Anomaly Detector        price spike (>3σ) · volume surge (>2.5σ) · trade velocity burst
       │
       ├──▶ [TimescaleDB]      hypertables: trade_metrics, anomaly_events (+ continuous aggregate)
@@ -27,6 +27,8 @@ PulseTrader ingests simulated market trade events, processes them in real time w
       └──▶ [FastAPI + WebSocket]  fans out live updates
                  ▼
            [React Dashboard]  price ticker · VWAP chart · volume heatmap · anomaly feed · health panel
+
+[Prometheus + Grafana]        collects metrics from Flink and the API · alert rules · dashboard
 ```
 
 ---
@@ -38,20 +40,23 @@ PulseTrader ingests simulated market trade events, processes them in real time w
 - **Avro + Schema Registry from day one** — enforced producer/consumer contracts, backward-compatible schema evolution, compact binary encoding.
 - **TimescaleDB over a generic TSDB** — SQL + hypertables + continuous aggregates for fast dashboard range queries and anomaly-correlation joins.
 
-Full write-ups (ADRs) are planned for M7.
+The [architecture decision records](docs/adr/README.md) explain these and five more, with measurements, what each one cost, and what went wrong on the way.
 
 ---
 
 ## Performance characteristics
 
-> Measured, not asserted. Filled in once the pipeline is benchmarked end-to-end (Milestone 7).
+Everything ran on one laptop in Docker: one Kafka broker, one Flink worker.
 
 | Metric | Target | Measured |
 |---|---|---|
-| Ingestion throughput | 10,000 events/sec | ~9,500 events/sec (one simulator process, one aggregator, on a laptop) |
-| End-to-end p99 latency | < 50 ms | 4.1 s, from the end of a 1s window to the WebSocket client (median 4.0 s, 472 windows); see [why](#stream-processing) |
-| Anomaly alert-storm reduction (10s suppression) | ~80% | 59% (843 alerts without it, 347 with it, over 114 simulated minutes) |
-| Dashboard range query (24h) | < 100 ms | _TBD_ |
+| Ingestion throughput | 10,000 trades/s | 10,000 trades/s, sustained by one simulator process |
+| Spare capacity | — | ~74,000 trades/s while clearing a backlog of 1.6 million trades |
+| Trades lost or duplicated when a worker is killed | 0 | 0 of 410,000 (`make chaos`) |
+| End-to-end p99 latency | < 50 ms | **Not met:** 4.2 s (median 3.6 s), from the end of a 1s window until the API sends it to the browser. [Why](docs/adr/005-event-time-and-late-trades.md) |
+| 24-hour chart query, p95 | < 100 ms | 5 ms from the continuous aggregate, 50 ms from a plain table (`make bench-queries`) |
+| Alerts removed by 10s suppression | ~80% | ~60%: 1,748 down to 702 over 228 simulated minutes (`make detector-eval`) |
+| Injected anomalies caught | ≥ 90% | 98–99%, with about 0.1 false alerts a minute (`make detector-eval`) |
 
 ---
 
@@ -60,7 +65,7 @@ Full write-ups (ADRs) are planned for M7.
 You need Docker, Node 22.12+ and, for the tests, [uv](https://docs.astral.sh/uv/).
 
 ```bash
-make up         # start Kafka (KRaft), Schema Registry, TimescaleDB, Redis + create topics
+make up         # start Kafka (KRaft), Schema Registry, TimescaleDB, Prometheus, Grafana + create topics
 make simulate   # start the market simulator
 make jobs       # build and deploy the Flink jobs (the first build takes a few minutes)
 make api        # start the FastAPI + WebSocket server on http://localhost:18000
@@ -71,7 +76,7 @@ make dashboard  # start the dashboard, then open http://localhost:15173
 
 Run `make jobs` again after changing job code (it upgrades in place from a savepoint) or after `make down` (it resumes from the last checkpoint). The Flink UI is at http://localhost:18082. `make aggregate` runs a lighter Python version of the same processing, without Flink.
 
-`make bad-messages` sends a few malformed trades, which then show up under "Rejected" on the dashboard. `make help` lists every command. `make down` stops everything; `make reset` wipes data and restarts clean. `make test` runs all tests.
+`make bad-messages` sends a few malformed trades, which then show up under "Rejected" on the dashboard. `make chaos` kills the Flink worker under load and then accounts for every trade. `make help` lists every command. `make down` stops everything; `make reset` wipes data and restarts clean. `make test` runs all tests.
 
 ---
 
@@ -86,8 +91,9 @@ pulsetrader/
 ├── dashboard/      React 19 + TypeScript dashboard (Recharts, D3, Zustand, Tailwind)
 ├── schemas/        Avro schemas (trade_event, processed_trade, anomaly_alert, dead_letter)
 ├── infra/          docker-compose, TimescaleDB init, Prometheus + Grafana config
-├── tests/          pytest suites for the aggregator, detector, API and health report
-├── docs/           Screenshot; Architecture Decision Records to come (M7)
+├── tests/          pytest suites for the Python services, and the failure test (make chaos)
+├── benchmarks/     database query benchmark
+├── docs/           architecture decision records and screenshots
 └── Makefile        reproducible dev workflow
 ```
 
@@ -103,7 +109,7 @@ This repo is built milestone by milestone; each milestone is independently runna
 - [x] **M4** — FastAPI + WebSocket + minimal dashboard *(verified: simulator to browser, live updates resume by themselves after an API or aggregator restart with no duplicate or missing windows)*
 - [x] **M5** — Flink jobs (normalize / aggregate / detect) *(verified: killing the worker, deleting the whole Flink cluster and replacing its job manager mid-stream lost and duplicated 0 of 1,340,500 trades; stored windows matched a recount of the raw trades; all 84 malformed messages reached the dead-letter queue)*
 - [x] **M6** — Full dashboard: volume heatmap, pipeline health, dead-letter details, measured suppression *(verified: with a worker down for 45s, the panel showed every stage as stalled and open dashboards then caught up with no missing windows)*
-- [ ] **M7** — Prometheus/Grafana, measured perf, ADRs, tests
+- [x] **M7** — Prometheus + Grafana, measured performance, decision records, repeatable failure test *(verified: stopping the jobs fired the right alerts and they cleared after recovery; the failure test's own control run found the 5,009 duplicates that transactions hide)*
 
 ### Anomaly detection
 
@@ -129,6 +135,14 @@ The dashboard's health panel (`/ws/health`, every 5s) shows each stage's status,
 - **Lag comes from Kafka, not from Flink,** because Flink's own figure freezes when a worker dies. Offsets are confirmed at checkpoints, so up to about 5s of lag is normal.
 - **Each source is read separately.** If Flink or Kafka can't be reached, only its part of the panel goes blank.
 
+### Monitoring
+
+Grafana is at http://localhost:13000 (no login) and Prometheus at http://localhost:19090. Both accept connections from this machine only.
+
+![Grafana dashboard with throughput, lag, delay, checkpoints, load and memory](docs/grafana.png)
+
+Prometheus scrapes Flink directly, and the API's `/metrics` for what the health panel shows. Five alert rules cover a stopped stage, a growing backlog, stale data, an unreachable service and trades dropped as late. They are tested with `promtool` as part of `make test`. Alerts appear in Grafana and Prometheus but are not sent anywhere.
+
 ### Stream processing
 
 | Job | Reads | Writes | Guarantee |
@@ -153,7 +167,7 @@ The dashboard's health panel (`/ws/health`, every 5s) shows each stage's status,
 | Schema registry | Confluent Schema Registry (Avro) |
 | Stream processor | Apache Flink 1.20 LTS (Java 17) |
 | Time-series DB | TimescaleDB (PostgreSQL 16) |
-| Cache | Redis 7 (running, not used yet) |
+| Cache | Redis 7 (running, but unused: [why](docs/adr/008-detector-state-in-flink.md)) |
 | Simulator | Python 3.12 + NumPy |
 | API | FastAPI + WebSocket (asyncio) |
 | Frontend | React 19 + TypeScript, Recharts, D3, Zustand, Tailwind |

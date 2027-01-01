@@ -11,11 +11,15 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect,
+)
+from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, generate_latest
 
 from api import db
 from api.health import DelayTracker, HealthMonitor, report
 from api.live import Channel, tail
+from api.metrics import DelayHistogram, ReportCollector
 from api.models import Anomaly, Health, Metric, Pipeline, Range, SymbolSummary
 
 _DURATION = re.compile(r"([1-9]\d{0,3})([smh])")
@@ -32,15 +36,26 @@ async def lifespan(app: FastAPI):
     delays = DelayTracker()
     app.state.monitor = monitor = HealthMonitor(delays)
 
+    app.state.registry = registry = CollectorRegistry()
+    histogram = DelayHistogram(registry)
+    newest_report: Health | None = None
+    registry.register(ReportCollector(lambda: newest_report))
+
     async def publish_health(pipeline: Pipeline) -> None:
-        app.state.health.publish((await _health(app, pool)).model_dump_json())
+        nonlocal newest_report
+        newest_report = await _health(app, pool)
+        app.state.health.publish(newest_report.model_dump_json())
+
+    def observe_delays(rows: list[Metric]) -> None:
+        delays.observe(rows)
+        histogram.observe(rows)
 
     tasks = [
         asyncio.create_task(tail(
             lambda since: db.metrics_since(pool, since),
             lambda r: (r.time, r.symbol, r.window_size),
             app.state.metrics,
-            on_new=delays.observe,
+            on_new=observe_delays,
         )),
         asyncio.create_task(tail(
             lambda since: db.anomalies_since(pool, since),
@@ -115,6 +130,11 @@ async def _health(app: FastAPI, conn) -> Health:
     return report(
         await db.freshness(conn), state.monitor.pipeline, len(state.metrics) + len(state.anomalies)
     )
+
+
+@app.get("/metrics", include_in_schema=False)
+async def prometheus_metrics(request: Request) -> Response:
+    return Response(generate_latest(request.app.state.registry), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.websocket("/ws/metrics")

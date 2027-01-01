@@ -110,6 +110,29 @@ def _install_signal_handlers() -> None:
     signal.signal(signal.SIGTERM, _stop)
 
 
+class Pacer:
+    """Keeps a steady beat.
+
+    Each deadline follows from the last one, not from when the sleep ended.
+    Sleeps always overshoot a little, and at 20 batches a second that adds up to
+    about 2% fewer trades than asked for.
+    """
+
+    MAX_CATCH_UP_BEATS = 20
+
+    def __init__(self, interval: float) -> None:
+        self._interval = interval
+        self._next = time.perf_counter() + interval
+
+    def wait(self) -> None:
+        now = time.perf_counter()
+        if self._next > now:
+            time.sleep(self._next - now)
+        elif now - self._next > self.MAX_CATCH_UP_BEATS * self._interval:
+            self._next = now    # after a long stall, carry on rather than send a flood
+        self._next += self._interval
+
+
 class DeliveryStats:
     def __init__(self) -> None:
         self.delivered = 0
@@ -166,7 +189,7 @@ def main() -> None:
 
     generator = TradeGenerator(rng, injector)
     exchanges = {s: config.SYMBOL_PARAMS[s]["exchange"] for s in config.SYMBOLS}
-    batch_interval = 1.0 / config.BATCHES_PER_SECOND
+    pacer = Pacer(1.0 / config.BATCHES_PER_SECOND)
 
     print(
         f"[simulator] target {config.EVENTS_PER_SECOND}/s across {len(config.SYMBOLS)} symbols "
@@ -179,7 +202,6 @@ def main() -> None:
     last_stats = time.perf_counter()
 
     while _RUNNING:
-        batch_start = time.perf_counter()
         now_ms = int(time.time() * 1000)
 
         for batch in generator.next_batch(now_ms):
@@ -211,10 +233,7 @@ def main() -> None:
             produced_window = 0
             last_stats = time.perf_counter()
 
-        # Hold the batch cadence.
-        sleep_for = batch_interval - (time.perf_counter() - batch_start)
-        if sleep_for > 0:
-            time.sleep(sleep_for)
+        pacer.wait()
 
     print("[simulator] flushing remaining messages...", flush=True)
     producer.flush(10)

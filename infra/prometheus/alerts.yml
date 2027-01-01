@@ -1,0 +1,40 @@
+# Shown in Prometheus and on the Grafana dashboard. Nothing is sent anywhere:
+# that would need an Alertmanager.
+groups:
+  - name: pulsetrader
+    rules:
+      - alert: StageNotRunning
+        expr: pulsetrader_stage_running == 0
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.stage }} has stopped saving its progress"
+
+      - alert: StageFallingBehind
+        expr: pulsetrader_stage_behind_seconds > 30
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.stage }} is {{ $value | humanizeDuration }} behind"
+
+      - alert: NoNewData
+        expr: time() - pulsetrader_newest_window_timestamp_seconds > 30
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "The newest data is {{ $value | humanizeDuration }} old"
+
+      # Without the API every pulsetrader_* metric is missing, so the rules above
+      # would stay silent.
+      - alert: TargetDown
+        expr: up == 0
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.instance }} can't be reached"
+
+      - alert: LateTradesDropped
+        expr: sum by (job_name) (increase(flink_taskmanager_job_task_operator_numLateRecordsDropped[5m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.job_name }} dropped trades that arrived too late"

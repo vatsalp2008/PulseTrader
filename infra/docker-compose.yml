@@ -1,16 +1,17 @@
 # PulseTrader local infrastructure.
 #
-# Build order note: this file grows by milestone. Right now it stands up the
-# data-layer foundation needed to get trade events flowing and persisted:
+# Infrastructure, started by `make up`:
 #
 #   kafka            - single-node broker in KRaft mode (no Zookeeper)
 #   schema-registry  - Confluent Schema Registry (Avro contracts)
 #   timescaledb      - PostgreSQL + TimescaleDB for time-series metrics
 #   redis            - not used yet (the detector keeps its state in Flink)
 #   kafka-ui         - lightweight broker/topic inspector (dev convenience)
+#   prometheus       - metrics and alert rules
+#   grafana          - a dashboard over them
 #
 # The simulator, Flink cluster, api and Python aggregator run under the "apps"
-# profile. Added in a later milestone: prometheus, grafana.
+# profile.
 
 name: pulsetrader
 
@@ -128,6 +129,40 @@ services:
       KAFKA_CLUSTERS_0_SCHEMAREGISTRY: "http://schema-registry:8081"
       DYNAMIC_CONFIG_ENABLED: "true"
 
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    container_name: pulsetrader-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=3d
+      - --storage.tsdb.retention.size=500MB
+    ports:
+      - "127.0.0.1:19090:9090"
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    container_name: pulsetrader-grafana
+    depends_on: [prometheus]
+    ports:
+      - "127.0.0.1:13000:3000"
+    environment:
+      # Look without logging in; the dashboard itself is kept in this repo.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/pipeline.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    restart: unless-stopped
+
   # --- Application services (started via the "apps" profile) ---------------
   simulator:
     build:
@@ -195,6 +230,9 @@ services:
         restart-strategy.type: exponential-delay
         restart-strategy.exponential-delay.initial-backoff: 1 s
         restart-strategy.exponential-delay.max-backoff: 30 s
+        metrics.reporters: prometheus
+        metrics.reporter.prometheus.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+        metrics.reporter.prometheus.port: 9249
     volumes:
       - flink-state:/flink-state
     healthcheck:
@@ -283,3 +321,4 @@ volumes:
   kafka-data:
   timescaledb-data:
   flink-state:
+  prometheus-data:

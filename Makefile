@@ -13,18 +13,21 @@ KAFKA   := docker exec pulsetrader-kafka kafka-topics --bootstrap-server kafka:2
 # Python 3.12 environment with every service's dependencies, managed by uv.
 UV_RUN  := uv run --no-project --python 3.12 --with-requirements tests/requirements.txt
 
+# Same version as in docker-compose.yml.
+PROMETHEUS := prom/prometheus:v3.17.0
+
 # Kafka topics: name:partitions
 TOPICS := raw-trades:8 processed-trades:8 anomaly-alerts:3 dead-letter-queue:1
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down reset topics ps logs simulate jobs api dashboard test lag health aggregate detector-eval jobs-stop schema golden bad-messages
+.PHONY: help up down reset topics ps logs simulate jobs api dashboard test lag health aggregate detector-eval jobs-stop schema golden bad-messages chaos bench-queries
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 
-up: ## Start infrastructure (Kafka, Schema Registry, TimescaleDB, Redis) and create topics
+up: ## Start infrastructure (Kafka, TimescaleDB, Prometheus, Grafana and the rest) and create topics
 	$(COMPOSE) up -d
 	@echo "Waiting for Kafka to report healthy..."
 	@until [ "$$(docker inspect -f '{{.State.Health.Status}}' pulsetrader-kafka 2>/dev/null)" = "healthy" ]; do sleep 2; printf "."; done; echo " ok"
@@ -83,10 +86,17 @@ dashboard: ## Start the React dev server
 test: ## Run the Python, Java and dashboard test suites
 	$(UV_RUN) pytest tests -q
 	docker build -q -f flink_jobs/Dockerfile --target test . >/dev/null && echo "Java tests passed"
+	docker run --rm --entrypoint promtool -v "$(CURDIR)/infra/prometheus:/rules:ro" -w /rules $(PROMETHEUS) test rules alerts_test.yml
 	cd dashboard && npm install --silent && npm test
 
 bad-messages: ## Send a few malformed trades, to see them reach the dead-letter queue
 	$(UV_RUN) python -m simulator.bad_messages
+
+chaos: ## Kill the Flink worker under load and account for every trade (about a minute)
+	$(UV_RUN) python -m tests.chaos
+
+bench-queries: ## Time the dashboard's database queries on 24 hours of data
+	$(UV_RUN) python -m benchmarks.queries
 
 golden: ## Regenerate the test data shared by the Python and Java detectors
 	$(UV_RUN) python -m pipeline.export_golden

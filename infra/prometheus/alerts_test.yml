@@ -1,0 +1,63 @@
+# make test runs this with promtool.
+rule_files: [alerts.yml]
+evaluation_interval: 5s
+
+tests:
+  - name: a stalled stage alerts, but only if it lasts
+    interval: 5s
+    input_series:
+      - series: pulsetrader_stage_running{stage="Detector"}
+        values: "1x5 0x2 1x5 0x20"
+      - series: pulsetrader_stage_running{stage="Normalizer"}
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: StageNotRunning
+        exp_alerts: []
+      - eval_time: 120s
+        alertname: StageNotRunning
+        exp_alerts:
+          - exp_labels: { severity: critical, stage: Detector }
+            exp_annotations: { summary: Detector has stopped saving its progress }
+
+  - name: a normal few seconds of lag is fine, a minute is not
+    interval: 5s
+    input_series:
+      - series: pulsetrader_stage_behind_seconds{stage="Aggregator"}
+        values: "0+1x5 0+1x5 90x30"
+    alert_rule_test:
+      - eval_time: 50s
+        alertname: StageFallingBehind
+        exp_alerts: []
+      - eval_time: 180s
+        alertname: StageFallingBehind
+        exp_alerts:
+          - exp_labels: { severity: warning, stage: Aggregator }
+            exp_annotations: { summary: Aggregator is 1m 30s behind }
+
+  - name: data that stops arriving
+    interval: 5s
+    input_series:
+      - series: pulsetrader_newest_window_timestamp_seconds
+        values: "0+5x12 60x30"
+    alert_rule_test:
+      - eval_time: 60s
+        alertname: NoNewData
+        exp_alerts: []
+      - eval_time: 180s
+        alertname: NoNewData
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations: { summary: The newest data is 2m 0s old }
+
+  - name: an unreachable target
+    interval: 5s
+    input_series:
+      - series: up{job="api", instance="api:8000"}
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 60s
+        alertname: TargetDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: api, instance: "api:8000" }
+            exp_annotations: { summary: "api:8000 can't be reached" }
