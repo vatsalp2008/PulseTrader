@@ -6,7 +6,7 @@ export type Severity = 'LOW' | 'MEDIUM' | 'HIGH'
 export interface Metric {
   time: string
   symbol: string
-  window_size: '1s' | '5s'
+  window_size: '1s' | '5s' | '1m'
   vwap: number
   trade_count: number
   volume: number
@@ -32,4 +32,42 @@ export interface SymbolSummary {
   last_time: string
   reference_price: number
   reference_time: string
+}
+
+export type StageState = 'running' | 'starting' | 'stalled' | 'stopped' | 'unknown'
+
+export interface Stage {
+  name: string
+  /** The Kafka topic it reads. */
+  reads: string
+  state: StageState
+  trades_per_second: number | null
+  /** Trades in Kafka it hasn't confirmed. Up to about 5s' worth is normal. */
+  waiting: number | null
+  seconds_behind: number | null
+  restarts: number | null
+  checkpoint_age_seconds: number | null
+}
+
+export interface Rejected {
+  past_hour: number
+  by_reason: Record<string, number>
+  /** Newest first. */
+  latest: { time: string; reason: string; detail: string; source: string }[]
+}
+
+/** A null part couldn't be read. */
+export interface Pipeline {
+  time: string
+  ingest_per_second: number | null
+  stages: Stage[]
+  rejected: Rejected | null
+  /** Seconds from the end of a 1s window until it was sent here. */
+  delay: { p50: number; p95: number; p99: number; windows: number } | null
+}
+
+export interface Health {
+  status: 'ok' | 'stale' | 'no_data'
+  data_age_seconds: number | null
+  pipeline: Pipeline | null
 }

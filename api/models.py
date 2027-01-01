@@ -42,6 +42,53 @@ class SymbolSummary(BaseModel):
     reference_time: datetime
 
 
+StageState = Literal["running", "starting", "stalled", "stopped", "unknown"]
+
+
+class Stage(BaseModel):
+    """One step of the pipeline."""
+    name: str
+    reads: str
+    state: StageState
+    trades_per_second: float | None = None
+    # Consumer lag: trades in Kafka it hasn't confirmed. Flink confirms at each
+    # checkpoint, at most 5s apart, so a healthy job shows up to about 5s.
+    waiting: int | None = None
+    seconds_behind: float | None = None
+    restarts: int | None = None
+    checkpoint_age_seconds: float | None = None
+
+
+class RejectedMessage(BaseModel):
+    time: datetime
+    reason: str
+    detail: str
+    source: str
+
+
+class Rejected(BaseModel):
+    past_hour: int
+    by_reason: dict[str, int]
+    latest: list[RejectedMessage]
+
+
+class Delay(BaseModel):
+    """Seconds from the end of a 1s window until it was sent to dashboards."""
+    p50: float
+    p95: float
+    p99: float
+    windows: int
+
+
+class Pipeline(BaseModel):
+    """None means that part couldn't be read."""
+    time: datetime
+    ingest_per_second: float | None
+    stages: list[Stage]
+    rejected: Rejected | None
+    delay: Delay | None
+
+
 class Health(BaseModel):
     status: Literal["ok", "stale", "no_data"]
     last_metric_time: datetime | None
@@ -50,3 +97,5 @@ class Health(BaseModel):
     data_age_seconds: float | None
     trades_per_second: float
     connected_clients: int
+    # None until the first report, a few seconds after the API starts.
+    pipeline: Pipeline | None = None

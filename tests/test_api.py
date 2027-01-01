@@ -10,6 +10,8 @@ import asyncpg
 import httpx
 import pytest
 
+from api import db
+from api.health import DelayTracker, HealthMonitor
 from api.live import Channel
 from api.main import app, get_db
 
@@ -33,6 +35,7 @@ async def conn():
 async def client(conn):
     app.dependency_overrides[get_db] = lambda: conn
     app.state.metrics, app.state.anomalies = Channel(), Channel()
+    app.state.monitor = HealthMonitor(DelayTracker())
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -82,6 +85,23 @@ async def test_metrics_picks_window_size_and_lookback_from_range(client, conn):
     assert sorted(await prices(window="1m")) == [2, 9]
 
 
+async def test_volume_returns_one_minute_windows_only(client, conn):
+    await add_metric(conn, 7200, size="1m", count=1)
+    await add_metric(conn, 120, size="1m", count=3)
+    await add_metric(conn, 180, size="1m", count=2)
+    await add_metric(conn, 120, size="5s", count=9)
+    got = (await client.get("/api/volume", params={"since": "30m"})).json()
+    assert [m["trade_count"] for m in got] == [2, 3]
+
+
+async def test_live_feed_reads_a_minute_window_by_when_it_ended(conn):
+    """It starts long before the overlap, but has only just been written."""
+    await add_metric(conn, 63, size="1m", count=1)
+    await add_metric(conn, 63, size="1s", count=2)
+    await add_metric(conn, 4, size="1s", count=3)
+    assert [m.trade_count for m in await db.metrics_since(conn, ago(34))] == [1, 3]
+
+
 async def test_anomalies_are_newest_first_and_filtered(client, conn):
     await add_anomaly(conn, 7200)
     await add_anomaly(conn, 60, kind="VOLUME_SURGE")
@@ -98,6 +118,7 @@ async def test_anomalies_are_newest_first_and_filtered(client, conn):
     "/api/anomalies?since=0m",
     "/api/anomalies?since=48h",
     "/api/anomalies?limit=0",
+    "/api/volume?since=48h",
 ])
 async def test_bad_parameters_are_rejected(client, path):
     assert (await client.get(path)).status_code == 422
@@ -108,6 +129,7 @@ async def test_health_reports_no_data_then_ok_then_stale(client, conn):
         return (await client.get("/api/health")).json()
 
     assert (await health())["status"] == "no_data"
+    assert (await health())["pipeline"] is None    # before the first report
     await add_metric(conn, 60, count=100)
     stale = await health()
     assert (stale["status"], stale["trades_per_second"]) == ("stale", 0)

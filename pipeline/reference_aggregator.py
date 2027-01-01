@@ -1,6 +1,6 @@
 """Reference aggregator (Python).
 
-Consumes `raw-trades` (Avro), computes 1s and 5s event-time tumbling-window
+Consumes `raw-trades` (Avro), computes 1s, 5s and 1m event-time tumbling-window
 metrics per symbol, runs anomaly detection on the 1s windows, and writes both to
 TimescaleDB.
 
@@ -49,7 +49,7 @@ GROUP_ID = os.getenv("AGGREGATOR_GROUP_ID", "pulsetrader-reference-aggregator")
 OFFSET_RESET = os.getenv("AGGREGATOR_OFFSET_RESET", "latest")
 
 DETECT_MS = 1_000                                       # detection + "1s" metrics
-ROLLUP_MS = 5_000                                       # "5s" metrics
+ROLLUPS = {"5s": 5_000, "1m": 60_000}                   # longer windows, summed from 1s ones
 LATENESS_MS = int(os.getenv("LATENESS_MS", "2000"))     # bounded out-of-orderness
 IDLE_CLOSE_S = float(os.getenv("IDLE_CLOSE_S", "5.0"))  # close a silent symbol's windows
 FLUSH_INTERVAL_S = float(os.getenv("FLUSH_INTERVAL_S", "1.0"))
@@ -169,7 +169,7 @@ class WindowAcc:
 @dataclass
 class SymbolState:
     windows: dict[int, WindowAcc] = field(default_factory=dict)   # open 1s windows
-    rollups: dict[int, WindowAcc] = field(default_factory=dict)   # open 5s windows
+    rollups: dict[tuple[str, int], WindowAcc] = field(default_factory=dict)   # open 5s and 1m windows
     max_event_ms: int = 0
     closed_until_ms: int = 0       # every 1s window ending at or before this is final
     last_seen: float = 0.0         # monotonic clock, for idle symbols
@@ -202,6 +202,7 @@ class Aggregator:
     def __init__(self) -> None:
         self._states: dict[str, SymbolState] = {}
         self.late_dropped = 0
+        self.suppressed = 0     # repeat alerts held back by the 10s rule
 
     def process(self, trade: dict) -> None:
         self.add(
@@ -232,8 +233,11 @@ class Aggregator:
         alerts: list[tuple] = []
         now = time.monotonic()
         for symbol, st in self._states.items():
-            if force or now - st.last_seen > IDLE_CLOSE_S:
-                watermark = st.max_event_ms + ROLLUP_MS
+            quiet = now - st.last_seen
+            if force:
+                watermark = st.max_event_ms + max(ROLLUPS.values())
+            elif quiet > IDLE_CLOSE_S:
+                watermark = st.max_event_ms + int(quiet * 1000)   # let time pass without trades
             else:
                 watermark = st.max_event_ms - LATENESS_MS
             self._close(symbol, st, watermark, metrics, alerts)
@@ -247,11 +251,12 @@ class Aggregator:
             acc = st.windows.pop(start)
             metrics.append(acc.metric_row(start, symbol, "1s"))
             alerts.extend(self._detect(symbol, st, start, acc))
-            st.rollups.setdefault(start - start % ROLLUP_MS, WindowAcc()).merge(acc)
+            for size, length in ROLLUPS.items():
+                st.rollups.setdefault((size, start - start % length), WindowAcc()).merge(acc)
             st.closed_until_ms = start + DETECT_MS
-        for start in sorted(w for w in st.rollups if w + ROLLUP_MS <= watermark):
-            metrics.append(st.rollups.pop(start).metric_row(start, symbol, "5s"))
-            st.closed_until_ms = max(st.closed_until_ms, start + ROLLUP_MS)
+        for size, start in sorted(k for k in st.rollups if k[1] + ROLLUPS[k[0]] <= watermark):
+            metrics.append(st.rollups.pop((size, start)).metric_row(start, symbol, size))
+            st.closed_until_ms = max(st.closed_until_ms, start + ROLLUPS[size])
 
     def _detect(self, symbol: str, st: SymbolState, start: int, acc: WindowAcc) -> list[tuple]:
         alerts: list[tuple] = []
@@ -266,6 +271,8 @@ class Aggregator:
                     ts_to_dt(start), symbol, kind, severity, round(score, 4),
                     round(observed, 4), round(baseline.mean, 4), description,
                 ))
+            elif anomalous:
+                self.suppressed += 1
             baseline.observe(observed, anomalous)
 
         # Price spike: two-sided.
@@ -324,7 +331,7 @@ def main() -> None:
 
     print(
         f"[aggregator] consuming {RAW_TRADES_TOPIC} @ {KAFKA_BOOTSTRAP} (offset={OFFSET_RESET}) "
-        f"-> TimescaleDB; windows=1s,5s",
+        f"-> TimescaleDB; windows=1s,5s,1m",
         flush=True,
     )
 

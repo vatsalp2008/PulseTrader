@@ -1,7 +1,9 @@
 import { useEffect } from 'react'
 import { AnomalyFeed } from './components/AnomalyFeed'
 import { ConnectionStatus, useFeed } from './components/ConnectionStatus'
+import { PipelineHealth } from './components/PipelineHealth'
 import { PriceTicker } from './components/PriceTicker'
+import { VolumeHeatmap } from './components/VolumeHeatmap'
 import { ChartControls, VWAPChart } from './components/VWAPChart'
 import { useMarket } from './store/marketStore'
 
@@ -11,8 +13,10 @@ export function App() {
   const { feed, quietSeconds } = useFeed()
   useEffect(() => start(), [start])
 
-  // Old numbers shouldn't look current.
-  const outdated = feed === 'stale' || feed === 'offline'
+  // Old numbers shouldn't look current. The health panel stays bright while data
+  // is stale, since that's when it's needed.
+  const dim = (outdated: boolean) => `transition-opacity ${outdated ? 'opacity-60' : ''}`
+  const old = dim(feed === 'stale' || feed === 'offline')
   return (
     <div className="mx-auto max-w-[90rem] space-y-4 p-4 sm:p-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -28,13 +32,17 @@ export function App() {
           Couldn’t load some data ({error}).
         </p>
       )}
-      <main className={`grid items-start gap-4 transition-opacity lg:grid-cols-[minmax(0,1fr)_26rem] ${outdated ? 'opacity-60' : ''}`}>
-        <div className="min-w-0 space-y-4">
+      <main className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_26rem]">
+        <div className={`min-w-0 space-y-4 ${old}`}>
           <PriceTicker />
           <ChartControls />
           <VWAPChart />
+          <VolumeHeatmap />
         </div>
-        <AnomalyFeed />
+        <div className="min-w-0 space-y-4">
+          <div className={old}><AnomalyFeed /></div>
+          <div className={dim(feed === 'offline')}><PipelineHealth /></div>
+        </div>
       </main>
     </div>
   )

@@ -5,7 +5,7 @@ import { createMarketStore } from './marketStore'
 
 const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString()
 
-const metric = (second: number, symbol = 'AAPL', vwap = 100, window_size: '1s' | '5s' = '1s'): Metric => ({
+const metric = (second: number, symbol = 'AAPL', vwap = 100, window_size: Metric['window_size'] = '1s'): Metric => ({
   time: at(second), symbol, window_size, vwap, trade_count: 1, volume: 1, buy_ratio: 0.5, avg_price: vwap,
 })
 
@@ -25,7 +25,9 @@ beforeEach(() => {
   source = {
     symbols: async () => [summary('AAPL'), summary('SPY')],
     metrics: vi.fn(async (_range: Range, _symbol?: string): Promise<Metric[]> => []),
+    volume: async () => [],
     anomalies: async () => [anomaly(1)],
+    health: async () => ({ status: 'ok', data_age_seconds: 4, pipeline: null }),
     subscribe: (handlers) => {
       feed = handlers
       return () => {}
@@ -139,4 +141,18 @@ test('a failed load never leaves the previous symbol under the new name', async 
   store.getState().select({ symbol: 'SPY' })
   await settle()
   expect(store.getState().series).toEqual([])
+})
+
+test('the heatmap keeps half an hour of 1-minute windows and ignores shorter ones', async () => {
+  source.volume = async () => [metric(0, 'AAPL', 1, '1m'), metric(60, 'AAPL', 1, '1m')]
+  const store = await connected()
+  feed.onMetrics([metric(1800, 'SPY', 1, '1m'), metric(1800), metric(1800, 'AAPL', 1, '5s')])
+  expect(store.getState().volume.map((m) => [m.symbol, m.time])).toEqual([['AAPL', at(60)], ['SPY', at(1800)]])
+})
+
+test('health reports replace each other', async () => {
+  const store = await connected()
+  expect(store.getState().health?.status).toBe('ok')
+  feed.onHealth({ status: 'stale', data_age_seconds: 20, pipeline: null })
+  expect(store.getState().health?.status).toBe('stale')
 })

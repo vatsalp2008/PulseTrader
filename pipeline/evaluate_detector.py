@@ -30,6 +30,8 @@ class Result:
     injected: Counter = field(default_factory=Counter)
     caught: Counter = field(default_factory=Counter)
     false_alerts: Counter = field(default_factory=Counter)
+    raised: int = 0
+    suppressed: int = 0
     missed: list[str] = field(default_factory=list)
 
     def merge(self, other: Result) -> None:
@@ -37,6 +39,8 @@ class Result:
         self.injected += other.injected
         self.caught += other.caught
         self.false_alerts += other.false_alerts
+        self.raised += other.raised
+        self.suppressed += other.suppressed
         self.missed += other.missed
 
     @property
@@ -86,7 +90,9 @@ def run(seed: int, seconds: int, mean_interval_s: float = 20.0) -> Result:
         if i % config.BATCHES_PER_SECOND == 0:
             alerts += agg.flush()[1]
     alerts += agg.flush(force=True)[1]
-    return score(injector.episodes, alerts, seconds)
+    result = score(injector.episodes, alerts, seconds)
+    result.raised, result.suppressed = len(alerts), agg.suppressed
+    return result
 
 
 def score(episodes: list[tuple[int, Episode]], alerts: list[tuple], seconds: int) -> Result:
@@ -135,6 +141,9 @@ def main() -> None:
         print(f"{kind:<16}{n:>9}{c:>8}{c / n:>8.0%}{total.false_alerts[kind]:>14}")
     print(f"{'ALL':<16}{total.injected.total():>9}{total.caught.total():>8}{total.recall:>8.0%}"
           f"{total.false_alerts.total():>14}  ({total.false_per_minute:.2f}/min)")
+    before = total.raised + total.suppressed
+    print(f"10s suppression: {before} alerts without it, {total.raised} with it "
+          f"({total.suppressed / before:.0%} fewer)")
     for line in total.missed[:15]:
         print("missed:", line)
 

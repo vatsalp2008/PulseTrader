@@ -14,10 +14,10 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 
 from api import db
-from api.live import OVERLAP, Channel, tail
-from api.models import Anomaly, Health, Metric, Range, SymbolSummary
+from api.health import DelayTracker, HealthMonitor, report
+from api.live import Channel, tail
+from api.models import Anomaly, Health, Metric, Pipeline, Range, SymbolSummary
 
-STALE_AFTER_SECONDS = 15.0
 _DURATION = re.compile(r"([1-9]\d{0,3})([smh])")
 _UNITS = {"s": "seconds", "m": "minutes", "h": "hours"}
 _MAX_SINCE = timedelta(hours=24)
@@ -28,17 +28,26 @@ async def lifespan(app: FastAPI):
     app.state.pool = pool = await db.create_pool()
     app.state.metrics = Channel()
     app.state.anomalies = Channel()
+    app.state.health = Channel()
+    delays = DelayTracker()
+    app.state.monitor = monitor = HealthMonitor(delays)
+
+    async def publish_health(pipeline: Pipeline) -> None:
+        app.state.health.publish((await _health(app, pool)).model_dump_json())
+
     tasks = [
         asyncio.create_task(tail(
-            lambda: db.recent_metrics(pool, OVERLAP),
+            lambda since: db.metrics_since(pool, since),
             lambda r: (r.time, r.symbol, r.window_size),
             app.state.metrics,
+            on_new=delays.observe,
         )),
         asyncio.create_task(tail(
-            lambda: db.anomalies(pool, OVERLAP),
+            lambda since: db.anomalies_since(pool, since),
             lambda r: (r.time, r.symbol, r.alert_type),
             app.state.anomalies,
         )),
+        asyncio.create_task(monitor.run(publish_health)),
     ]
     yield
     for task in tasks:
@@ -78,6 +87,14 @@ async def get_metrics(conn: Db, window: Range = "5m", symbol: Symbol = None) -> 
     return await db.metrics(conn, window, symbol)
 
 
+@app.get("/api/volume")
+async def get_volume(
+    conn: Db, since: Annotated[timedelta, Depends(parse_since)]
+) -> list[Metric]:
+    """1-minute windows for every symbol, for the heatmap."""
+    return await db.volume(conn, since)
+
+
 @app.get("/api/anomalies")
 async def get_anomalies(
     conn: Db,
@@ -90,14 +107,13 @@ async def get_anomalies(
 
 @app.get("/api/health")
 async def get_health(request: Request, conn: Db) -> Health:
-    fresh = await db.freshness(conn)
-    age = fresh["data_age_seconds"]
-    status = "no_data" if age is None else "stale" if age > STALE_AFTER_SECONDS else "ok"
-    if status != "ok":
-        fresh["trades_per_second"] = 0.0  # the query's rate describes the past, not now
-    state = request.app.state
-    return Health(
-        status=status, connected_clients=len(state.metrics) + len(state.anomalies), **fresh
+    return await _health(request.app, conn)
+
+
+async def _health(app: FastAPI, conn) -> Health:
+    state = app.state
+    return report(
+        await db.freshness(conn), state.monitor.pipeline, len(state.metrics) + len(state.anomalies)
     )
 
 
@@ -109,6 +125,11 @@ async def ws_metrics(ws: WebSocket) -> None:
 @app.websocket("/ws/anomalies")
 async def ws_anomalies(ws: WebSocket) -> None:
     await _stream(ws, ws.app.state.anomalies)
+
+
+@app.websocket("/ws/health")
+async def ws_health(ws: WebSocket) -> None:
+    await _stream(ws, ws.app.state.health)
 
 
 async def _stream(ws: WebSocket, channel: Channel) -> None:

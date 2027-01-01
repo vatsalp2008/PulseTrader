@@ -18,7 +18,7 @@ TOPICS := raw-trades:8 processed-trades:8 anomaly-alerts:3 dead-letter-queue:1
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down reset topics ps logs simulate jobs api dashboard test lag health aggregate detector-eval jobs-stop schema golden
+.PHONY: help up down reset topics ps logs simulate jobs api dashboard test lag health aggregate detector-eval jobs-stop schema golden bad-messages
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -84,6 +84,9 @@ test: ## Run the Python, Java and dashboard test suites
 	$(UV_RUN) pytest tests -q
 	docker build -q -f flink_jobs/Dockerfile --target test . >/dev/null && echo "Java tests passed"
 	cd dashboard && npm install --silent && npm test
+
+bad-messages: ## Send a few malformed trades, to see them reach the dead-letter queue
+	$(UV_RUN) python -m simulator.bad_messages
 
 golden: ## Regenerate the test data shared by the Python and Java detectors
 	$(UV_RUN) python -m pipeline.export_golden

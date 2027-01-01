@@ -2,23 +2,26 @@
 
 One task polls TimescaleDB once a second however many clients are connected.
 Reading the tables (not Kafka) means the feed works the same whether the Python
-aggregator or, later, the Flink jobs are writing them.
+aggregator or the Flink jobs are writing them.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from pydantic import BaseModel
 
 log = logging.getLogger("pulsetrader.live")
 
 POLL_SECONDS = 1.0
-# Each poll re-reads this much history and skips rows already sent, because rows
-# don't become visible in time order (symbols are written at different moments).
+# Each poll re-reads from this long before the newest row seen and skips rows
+# already sent, because rows don't become visible in time order (symbols are
+# written at different moments). Measured from the newest row, not from now: after
+# an outage the missed windows are written late, and must still be sent.
 OVERLAP = timedelta(seconds=30)
+FIRST_LOOKBACK = timedelta(hours=1)
 # Messages a client may fall behind by before it is disconnected.
 CLIENT_QUEUE_SIZE = 30
 
@@ -81,20 +84,29 @@ def message(rows: list) -> str:
 
 
 async def tail(
-    fetch: Callable[[], Awaitable[list]],
+    fetch: Callable[[datetime], Awaitable[list]],
     key: Callable[[BaseModel], tuple],
     channel: Channel,
     poll_seconds: float = POLL_SECONDS,
+    on_new: Callable[[list], None] = lambda rows: None,
 ) -> None:
-    """Publish new rows forever. Survives database outages."""
+    """Publish new rows forever. Survives database outages.
+
+    `fetch(since)` returns rows for windows that ended after `since`.
+    """
     new_rows = NewRows(key)
+    since = datetime.now(timezone.utc) - FIRST_LOOKBACK
     primed = False
     while True:
         try:
-            fresh = new_rows.take(await fetch())
+            rows = await fetch(since)
+            fresh = new_rows.take(rows)
+            if rows:
+                since = max(since, max(r.time for r in rows) - OVERLAP)
             # The first read is history, which clients load over REST.
             if fresh and primed:
                 channel.publish(message(fresh))
+                on_new(fresh)
             primed = True
         except Exception:
             log.exception("live feed read failed; retrying")

@@ -17,10 +17,12 @@ function socketUrl(path: string): string {
 export const liveSource: MarketSource = {
   symbols: () => get('/api/symbols'),
   metrics: (range, symbol) => get('/api/metrics', { window: range, ...(symbol && { symbol }) }),
+  volume: () => get('/api/volume', { since: '1h' }),
   anomalies: () => get('/api/anomalies', { since: '1h' }),
+  health: () => get('/api/health'),
 
-  subscribe({ onMetrics, onAnomalies, onConnected }) {
-    // Connected means both channels are open.
+  subscribe({ onMetrics, onAnomalies, onHealth, onConnected }) {
+    // Connected means both market data channels are open.
     const open = { metrics: false, anomalies: false }
     let connected = false
     const track = (channel: keyof typeof open) => (isOpen: boolean) => {
@@ -31,6 +33,7 @@ export const liveSource: MarketSource = {
     const stops = [
       reconnectingSocket(socketUrl('/ws/metrics'), (d) => onMetrics(JSON.parse(d)), track('metrics')),
       reconnectingSocket(socketUrl('/ws/anomalies'), (d) => onAnomalies(JSON.parse(d)), track('anomalies')),
+      reconnectingSocket(socketUrl('/ws/health'), (d) => onHealth(JSON.parse(d)), () => {}),
     ]
     return () => stops.forEach((stop) => stop())
   },

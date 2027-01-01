@@ -1,10 +1,11 @@
 import { create } from 'zustand'
 import { liveSource } from '../data/liveSource'
 import type { MarketSource } from '../data/MarketSource'
-import type { Anomaly, Metric, Range, SymbolSummary } from '../types'
+import type { Anomaly, Health, Metric, Range, SymbolSummary } from '../types'
 
 export const RANGE_MS: Record<Range, number> = { '1m': 60_000, '5m': 300_000, '1h': 3_600_000 }
 const MAX_ANOMALIES = 200
+export const HEATMAP_MS = 30 * 60_000
 
 /** Longer ranges plot 5s windows to keep the point count reasonable. */
 export const windowSize = (range: Range) => (range === '1h' ? '5s' : '1s')
@@ -35,8 +36,11 @@ export interface MarketState {
   /** Windows for the selected symbol and range, for the chart. */
   series: Metric[]
   seriesLoading: boolean
+  /** Last half hour of 1-minute windows for every symbol, for the heatmap. */
+  volume: Metric[]
   /** Oldest first. */
   anomalies: Anomaly[]
+  health: Health | null
   connected: boolean
   /** When live data last arrived, by this browser's clock. */
   lastUpdate: number | null
@@ -74,6 +78,11 @@ export function createMarketStore(source: MarketSource) {
         return { series: latest(merge(series, added, metricKey), RANGE_MS[range]) }
       })
 
+    const addVolume = (rows: Metric[]) => {
+      const added = rows.filter((r) => r.window_size === '1m')
+      if (added.length) set(({ volume }) => ({ volume: latest(merge(volume, added, metricKey), HEATMAP_MS) }))
+    }
+
     const addAnomalies = (rows: Anomaly[]) =>
       set(({ anomalies }) => ({
         anomalies: merge(anomalies, rows, anomalyKey).slice(-MAX_ANOMALIES),
@@ -105,17 +114,21 @@ export function createMarketStore(source: MarketSource) {
     /** Runs on every (re)connect, so gaps from an outage get filled in. */
     const loadHistory = async () => {
       try {
-        const [summaries, recent, anomalies] = await Promise.all([
+        const [summaries, recent, volume, anomalies, health] = await Promise.all([
           source.symbols(),
           source.metrics('1m'),
+          source.volume(),
           source.anomalies(),
+          source.health(),
         ])
         set((state) => ({
           summaries: Object.fromEntries(summaries.map((s) => [s.symbol, s])),
           symbol: state.symbol ?? summaries[0]?.symbol ?? null,
+          health,
           error: null,
         }))
         addRecent(recent)
+        addVolume(volume)
         addAnomalies(anomalies)
         await loadSeries()
       } catch (error) {
@@ -130,7 +143,9 @@ export function createMarketStore(source: MarketSource) {
       range: '5m',
       series: [],
       seriesLoading: false,
+      volume: [],
       anomalies: [],
+      health: null,
       connected: false,
       lastUpdate: null,
       error: null,
@@ -141,10 +156,12 @@ export function createMarketStore(source: MarketSource) {
             set({ lastUpdate: Date.now() })
             addRecent(rows)
             addSeries(rows)
+            addVolume(rows)
             // The pipeline started after the page did: fetch the symbol list.
             if (rows.some((r) => !(r.symbol in get().summaries))) void loadHistory()
           },
           onAnomalies: addAnomalies,
+          onHealth: (health) => set({ health }),
           onConnected: (connected) => {
             set({ connected })
             if (connected) void loadHistory()

@@ -45,6 +45,20 @@ def test_5s_window_is_the_sum_of_its_1s_windows():
     assert five[3] == pytest.approx(sum(m[3] * m[5] for m in ones) / five[5], abs=1e-4)
 
 
+def test_1m_window_is_written_once_the_minute_is_over():
+    agg = Aggregator()
+    first = 40                                       # T0 is 20s past a minute
+    for s in range(first, first + 62):
+        add_second(agg, s, n=10)
+    metrics = agg.flush()[0]
+    assert rows(metrics, "1m") == []                 # late trades may still come
+    add_second(agg, first + 62, n=10)
+    metrics += agg.flush()[0]
+    (minute,) = rows(metrics, "1m")
+    assert (minute[0], minute[4]) == (ra.ts_to_dt(T0 + first * 1000), 600)
+    assert sum(m[4] for m in rows(metrics, "5s")) == 600
+
+
 def test_window_stays_open_until_lateness_has_passed():
     agg = Aggregator()
     add_second(agg, 0)
@@ -109,6 +123,7 @@ def test_repeat_alerts_are_suppressed_for_ten_seconds():
         add_second(agg, s + offset, price=105.0)
     _, alerts = agg.flush(force=True)
     assert [a[0] for a in alerts] == [ra.ts_to_dt(T0 + (s + o) * 1000) for o in (0, 11)]
+    assert agg.suppressed == 2
 
 
 def test_lasting_price_change_becomes_the_new_normal():

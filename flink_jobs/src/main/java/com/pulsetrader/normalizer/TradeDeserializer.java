@@ -4,6 +4,7 @@ import com.pulsetrader.avro.TradeEvent;
 import io.confluent.kafka.schemaregistry.client.CachedSchemaRegistryClient;
 import io.confluent.kafka.schemaregistry.client.SchemaRegistryClient;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.Serializable;
 import java.nio.ByteBuffer;
@@ -89,7 +90,9 @@ public class TradeDeserializer implements KafkaRecordDeserializationSchema<Sourc
         } catch (IOException | RuntimeException e) {
             // Avro reports corrupt input with many exception types.
             record.trade = null;
-            record.decodeError = e.getClass().getSimpleName() + ": " + e.getMessage();
+            record.decodeError = e instanceof EOFException
+                    ? "message is cut short"
+                    : e.getClass().getSimpleName() + ": " + e.getMessage();
         }
     }
 

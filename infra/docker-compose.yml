@@ -267,6 +267,10 @@ services:
       TIMESCALE_DB: "pulsetrader"
       TIMESCALE_USER: "pulsetrader"
       TIMESCALE_PASSWORD: "pulsetrader"
+      # Only for the health report, which copes with either being down.
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
+      SCHEMA_REGISTRY_URL: "http://schema-registry:8081"
+      FLINK_URL: "http://jobmanager:8081"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/api/health', timeout=3)"]
       interval: 10s

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from api.live import CLIENT_QUEUE_SIZE, Channel, NewRows, tail
+from api.live import CLIENT_QUEUE_SIZE, OVERLAP, Channel, NewRows, tail
 from api.models import Metric
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -70,7 +70,7 @@ async def test_tail_sends_new_rows_but_not_history(run_tail):
     client = channel.join()
     reads = 0
 
-    async def fetch():
+    async def fetch(since):
         nonlocal reads
         reads += 1
         if reads == 2:
@@ -88,7 +88,7 @@ async def test_tail_recovers_from_a_database_outage(run_tail):
     client = channel.join()
     reads = iter([[row(1)], ConnectionError("down"), ConnectionError("down"), [row(1), row(2)]])
 
-    async def fetch():
+    async def fetch(since):
         result = next(reads, [])
         if isinstance(result, Exception):
             raise result
@@ -97,3 +97,26 @@ async def test_tail_recovers_from_a_database_outage(run_tail):
     run_tail(fetch, channel)
     sent = json.loads(await asyncio.wait_for(client.queue.get(), 1))
     assert len(sent) == 1
+
+
+async def test_windows_written_late_after_a_long_outage_are_still_sent(run_tail):
+    """Flink can need 40s to recover. What it then writes is older than the overlap."""
+    now = int((datetime.now(timezone.utc) - T0).total_seconds())
+    written = [row(now)]
+    channel = Channel()
+    client = channel.join()
+    sinces = []
+
+    async def fetch(since):
+        sinces.append(since)
+        if len(sinces) == 3:
+            written.extend(row(now + s) for s in range(1, 100))   # 100s of windows at once
+        return [r for r in written if r.time > since]
+
+    run_tail(fetch, channel)
+    first = json.loads(await asyncio.wait_for(client.queue.get(), 1))
+    assert len(first) == 99
+    await asyncio.sleep(0.01)
+    assert client.queue.empty()            # and only once
+    assert sinces == sorted(sinces)        # never re-reads rows it has forgotten
+    assert sinces[-1] == row(now + 99).time - OVERLAP

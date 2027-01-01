@@ -6,7 +6,7 @@ single connection).
 from __future__ import annotations
 
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import asyncpg
 
@@ -73,6 +73,19 @@ async def metrics(db, range_: str, symbol: str | None = None) -> list[Metric]:
     return [Metric(**r) for r in rows]
 
 
+async def volume(db, since: timedelta) -> list[Metric]:
+    """1-minute windows for every symbol, oldest first."""
+    rows = await db.fetch(
+        f"""
+        SELECT {_METRIC_COLUMNS} FROM trade_metrics
+        WHERE window_size = '1m' AND time > now() - $1::interval
+        ORDER BY time, symbol
+        """,
+        since,
+    )
+    return [Metric(**r) for r in rows]
+
+
 async def anomalies(
     db, since: timedelta, symbol: str | None = None, limit: int = 200
 ) -> list[Anomaly]:
@@ -89,17 +102,27 @@ async def anomalies(
     return [Anomaly(**r) for r in rows]
 
 
-async def recent_metrics(db, lookback: timedelta) -> list[Metric]:
-    """Every window size and symbol, oldest first. Used by the live feed."""
+async def metrics_since(db, since: datetime) -> list[Metric]:
+    """Windows of every size that ended after `since`, oldest first. For the live feed."""
     rows = await db.fetch(
         f"""
         SELECT {_METRIC_COLUMNS} FROM trade_metrics
-        WHERE time > now() - $1::interval
+        WHERE time > $1::timestamptz - INTERVAL '1 minute'   -- the longest window; uses the index
+          AND time + window_size::interval > $1
         ORDER BY time, symbol
         """,
-        lookback,
+        since,
     )
     return [Metric(**r) for r in rows]
+
+
+async def anomalies_since(db, since: datetime) -> list[Anomaly]:
+    """Oldest first. For the live feed."""
+    rows = await db.fetch(
+        f"SELECT {_ANOMALY_COLUMNS} FROM anomaly_events WHERE time > $1 ORDER BY time, symbol",
+        since,
+    )
+    return [Anomaly(**r) for r in rows]
 
 
 async def freshness(db) -> dict:

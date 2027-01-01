@@ -4,13 +4,11 @@
 
 PulseTrader ingests simulated market trade events, processes them in real time with Apache Flink (windowed VWAP / volume / z-score aggregation + statistical anomaly detection), persists metrics to TimescaleDB, and streams live updates to a React dashboard over WebSocket. It mirrors the streaming-risk architecture used at trading and fintech firms — without a live brokerage API.
 
-![Dashboard showing live prices, a VWAP chart with anomaly markers, and the anomaly feed](docs/dashboard.png)
+![Dashboard showing live prices, a VWAP chart with anomaly markers, a volume heatmap, the anomaly feed and pipeline health](docs/dashboard.png)
 
 ---
 
 ## Architecture
-
-The diagram shows the full design. The volume heatmap and health panel are not built yet; see [Build status](#build-status).
 
 ```
 [Market Simulator]              Python · GBM price model · ~10K events/sec
@@ -52,7 +50,7 @@ Full write-ups (ADRs) are planned for M7.
 |---|---|---|
 | Ingestion throughput | 10,000 events/sec | ~9,500 events/sec (one simulator process, one aggregator, on a laptop) |
 | End-to-end p99 latency | < 50 ms | 4.1 s, from the end of a 1s window to the WebSocket client (median 4.0 s, 472 windows); see [why](#stream-processing) |
-| Anomaly alert-storm reduction (10s suppression) | — | _TBD_ |
+| Anomaly alert-storm reduction (10s suppression) | ~80% | 59% (843 alerts without it, 347 with it, over 114 simulated minutes) |
 | Dashboard range query (24h) | < 100 ms | _TBD_ |
 
 ---
@@ -73,7 +71,7 @@ make dashboard  # start the dashboard, then open http://localhost:15173
 
 Run `make jobs` again after changing job code (it upgrades in place from a savepoint) or after `make down` (it resumes from the last checkpoint). The Flink UI is at http://localhost:18082. `make aggregate` runs a lighter Python version of the same processing, without Flink.
 
-`make help` lists every command. `make down` stops everything; `make reset` wipes data and restarts clean. `make test` runs all tests.
+`make bad-messages` sends a few malformed trades, which then show up under "Rejected" on the dashboard. `make help` lists every command. `make down` stops everything; `make reset` wipes data and restarts clean. `make test` runs all tests.
 
 ---
 
@@ -84,11 +82,11 @@ pulsetrader/
 ├── simulator/      Python market simulator (GBM prices, lognormal volume, anomaly injection)
 ├── flink_jobs/     Java 17 Flink jobs: normalizer, windowed aggregator, anomaly detector
 ├── pipeline/       Python reference aggregator: windowed metrics + anomaly detection
-├── api/            FastAPI + WebSocket server + TimescaleDB queries
-├── dashboard/      React 19 + TypeScript dashboard (Recharts, Zustand, Tailwind)
+├── api/            FastAPI + WebSocket server: TimescaleDB queries and the pipeline health report
+├── dashboard/      React 19 + TypeScript dashboard (Recharts, D3, Zustand, Tailwind)
 ├── schemas/        Avro schemas (trade_event, processed_trade, anomaly_alert, dead_letter)
 ├── infra/          docker-compose, TimescaleDB init, Prometheus + Grafana config
-├── tests/          pytest suites for the aggregator, detector, and API
+├── tests/          pytest suites for the aggregator, detector, API and health report
 ├── docs/           Screenshot; Architecture Decision Records to come (M7)
 └── Makefile        reproducible dev workflow
 ```
@@ -104,7 +102,7 @@ This repo is built milestone by milestone; each milestone is independently runna
 - [x] **M3** — Reference aggregator → TimescaleDB *(verified: 1s and 5s metrics, all 3 anomaly types, one row per window across restarts)*
 - [x] **M4** — FastAPI + WebSocket + minimal dashboard *(verified: simulator to browser, live updates resume by themselves after an API or aggregator restart with no duplicate or missing windows)*
 - [x] **M5** — Flink jobs (normalize / aggregate / detect) *(verified: killing the worker, deleting the whole Flink cluster and replacing its job manager mid-stream lost and duplicated 0 of 1,340,500 trades; stored windows matched a recount of the raw trades; all 84 malformed messages reached the dead-letter queue)*
-- [ ] **M6** — Full dashboard panels + DLQ + suppression
+- [x] **M6** — Full dashboard: volume heatmap, pipeline health, dead-letter details, measured suppression *(verified: with a worker down for 45s, the panel showed every stage as stalled and open dashboards then caught up with no missing windows)*
 - [ ] **M7** — Prometheus/Grafana, measured perf, ADRs, tests
 
 ### Anomaly detection
@@ -122,6 +120,14 @@ The detector scores each symbol's 1-second windows against its recent history. A
 That came with 0.05 false alerts a minute. These results are for simulated anomalies, which are larger and cleaner than real market events.
 
 The detector exists twice: in Python (`pipeline/`, quick to experiment with) and in Java (`flink_jobs/`, the production path). Both test suites check the same 4,800 recorded windows and must raise the same 60 alerts.
+
+### Pipeline health
+
+The dashboard's health panel (`/ws/health`, every 5s) shows each stage's status, throughput and consumer lag, the delay until results reach the dashboard, and what was rejected and why.
+
+- **A stage counts as running only if it is saving its progress.** Flink takes about 50s to notice a dead worker, and until then reports the job as running with its last known metrics. The panel calls a stage stalled once it hasn't completed a checkpoint for 15s.
+- **Lag comes from Kafka, not from Flink,** because Flink's own figure freezes when a worker dies. Offsets are confirmed at checkpoints, so up to about 5s of lag is normal.
+- **Each source is read separately.** If Flink or Kafka can't be reached, only its part of the panel goes blank.
 
 ### Stream processing
 
