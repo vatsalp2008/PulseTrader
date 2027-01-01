@@ -1,0 +1,168 @@
+# PulseTrader local infrastructure.
+#
+# Build order note: this file grows by milestone. Right now it stands up the
+# data-layer foundation needed to get trade events flowing and persisted:
+#
+#   kafka            - single-node broker in KRaft mode (no Zookeeper)
+#   schema-registry  - Confluent Schema Registry (Avro contracts)
+#   timescaledb      - PostgreSQL + TimescaleDB for time-series metrics
+#   redis            - z-score baselines + anomaly suppression state
+#   kafka-ui         - lightweight broker/topic inspector (dev convenience)
+#
+# Added in later milestones: flink jobmanager/taskmanager, the simulator,
+# the api server, prometheus, grafana.
+
+name: pulsetrader
+
+services:
+  kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    container_name: pulsetrader-kafka
+    ports:
+      - "19092:9092"   # host clients (19092 to avoid colliding with other local Kafka/apps)
+    environment:
+      # --- KRaft (combined broker + controller, single node) ---
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      # A fixed cluster id so the log dir formats deterministically across restarts.
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+      # --- Listeners ---
+      # 29092 = in-network clients, 9092 = host clients, 9093 = controller
+      KAFKA_LISTENERS: "PLAINTEXT://kafka:29092,CONTROLLER://kafka:9093,PLAINTEXT_HOST://0.0.0.0:9092"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:19092"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      # --- Single-node replication settings ---
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      # Use the internal listener and a metadata-requiring command so "healthy"
+      # actually means "ready to create/list topics".
+      test: ["CMD", "kafka-topics", "--bootstrap-server", "kafka:29092", "--list"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.6.1
+    container_name: pulsetrader-schema-registry
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: "kafka:29092"
+      SCHEMA_REGISTRY_LISTENERS: "http://0.0.0.0:8081"
+      # Enforce backward compatibility on schema evolution (production default).
+      SCHEMA_REGISTRY_SCHEMA_COMPATIBILITY_LEVEL: "BACKWARD"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/subjects"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  timescaledb:
+    image: timescale/timescaledb:2.15.0-pg16
+    container_name: pulsetrader-timescaledb
+    ports:
+      - "15432:5432"   # 15432 on host to avoid colliding with a native Postgres
+    environment:
+      POSTGRES_USER: pulsetrader
+      POSTGRES_PASSWORD: pulsetrader
+      POSTGRES_DB: pulsetrader
+    volumes:
+      - timescaledb-data:/var/lib/postgresql/data
+      - ./timescaledb/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pulsetrader -d pulsetrader"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  redis:
+    image: redis:7-alpine
+    container_name: pulsetrader-redis
+    ports:
+      - "16379:6379"   # 16379 on host to avoid colliding with a native Redis
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    container_name: pulsetrader-kafka-ui
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: pulsetrader
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: "kafka:29092"
+      KAFKA_CLUSTERS_0_SCHEMAREGISTRY: "http://schema-registry:8081"
+      DYNAMIC_CONFIG_ENABLED: "true"
+
+  # --- Application services (started via the "apps" profile) ---------------
+  simulator:
+    build:
+      context: ..
+      dockerfile: simulator/Dockerfile
+    container_name: pulsetrader-simulator
+    profiles: ["apps"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
+      SCHEMA_REGISTRY_URL: "http://schema-registry:8081"
+      RAW_TRADES_TOPIC: "raw-trades"
+      EVENTS_PER_SECOND: "10000"
+      ANOMALY_MEAN_INTERVAL_SECONDS: "${SIM_ANOMALY_INTERVAL:-45}"
+      # SEED: "42"   # uncomment for a deterministic run
+    restart: unless-stopped
+
+  aggregator:
+    build:
+      context: ..
+      dockerfile: pipeline/Dockerfile
+    container_name: pulsetrader-aggregator
+    profiles: ["apps"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
+      SCHEMA_REGISTRY_URL: "http://schema-registry:8081"
+      RAW_TRADES_TOPIC: "raw-trades"
+      AGGREGATOR_OFFSET_RESET: "latest"
+      TIMESCALE_HOST: "timescaledb"
+      TIMESCALE_PORT: "5432"
+      TIMESCALE_DB: "pulsetrader"
+      TIMESCALE_USER: "pulsetrader"
+      TIMESCALE_PASSWORD: "pulsetrader"
+    restart: unless-stopped
+
+volumes:
+  kafka-data:
+  timescaledb-data:

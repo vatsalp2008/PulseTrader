@@ -1,0 +1,35 @@
+{
+  "type": "record",
+  "name": "AnomalyAlert",
+  "namespace": "com.pulsetrader.avro",
+  "doc": "An anomaly alert emitted by the detector job onto the anomaly-alerts topic.",
+  "fields": [
+    { "name": "alert_id",  "type": "string", "doc": "UUID v4 unique per alert" },
+    { "name": "symbol",    "type": "string" },
+    {
+      "name": "timestamp",
+      "type": "long",
+      "doc": "Event time in epoch milliseconds"
+    },
+    {
+      "name": "alert_type",
+      "type": {
+        "type": "enum",
+        "name": "AlertType",
+        "symbols": ["PRICE_SPIKE", "VOLUME_SURGE", "TRADE_VELOCITY"]
+      }
+    },
+    {
+      "name": "severity",
+      "type": {
+        "type": "enum",
+        "name": "Severity",
+        "symbols": ["LOW", "MEDIUM", "HIGH"]
+      }
+    },
+    { "name": "z_score",        "type": "double" },
+    { "name": "observed_value", "type": "double" },
+    { "name": "baseline_value", "type": "double" },
+    { "name": "description",    "type": "string" }
+  ]
+}

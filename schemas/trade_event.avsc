@@ -1,0 +1,27 @@
+{
+  "type": "record",
+  "name": "TradeEvent",
+  "namespace": "com.pulsetrader.avro",
+  "doc": "A raw market trade event as emitted by the simulator into the raw-trades topic.",
+  "fields": [
+    { "name": "event_id",   "type": "string", "doc": "UUID v4 unique per event" },
+    { "name": "symbol",     "type": "string", "doc": "Ticker symbol, e.g. AAPL" },
+    {
+      "name": "timestamp",
+      "type": "long",
+      "doc": "Event time in epoch milliseconds (plain long for clean Python<->Java handling)"
+    },
+    { "name": "price",      "type": "double", "doc": "Trade price" },
+    { "name": "quantity",   "type": "int",    "doc": "Number of shares traded" },
+    {
+      "name": "side",
+      "type": { "type": "enum", "name": "Side", "symbols": ["BUY", "SELL"] }
+    },
+    { "name": "trader_id",  "type": "string", "doc": "Originating trader/account id" },
+    { "name": "exchange",   "type": "string", "doc": "Exchange, e.g. NASDAQ / NYSE" },
+    {
+      "name": "order_type",
+      "type": { "type": "enum", "name": "OrderType", "symbols": ["MARKET", "LIMIT"] }
+    }
+  ]
+}

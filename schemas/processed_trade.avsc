@@ -1,0 +1,28 @@
+{
+  "type": "record",
+  "name": "ProcessedTrade",
+  "namespace": "com.pulsetrader.avro",
+  "doc": "A validated, enriched trade event on the processed-trades topic. The normalizer fills the base fields + notional_value; the windowed-aggregator stage backfills the rolling-window stats (null until a window has produced them).",
+  "fields": [
+    { "name": "event_id",       "type": "string" },
+    { "name": "symbol",         "type": "string" },
+    {
+      "name": "timestamp",
+      "type": "long",
+      "doc": "Event time in epoch milliseconds"
+    },
+    { "name": "price",          "type": "double" },
+    { "name": "quantity",       "type": "int" },
+    {
+      "name": "side",
+      "type": { "type": "enum", "name": "Side", "symbols": ["BUY", "SELL"] }
+    },
+    { "name": "notional_value", "type": "double", "doc": "price * quantity" },
+
+    { "name": "vwap_1m",          "type": ["null", "double"], "default": null },
+    { "name": "trade_count_1m",   "type": ["null", "int"],    "default": null },
+    { "name": "buy_sell_ratio_1m","type": ["null", "double"], "default": null },
+    { "name": "z_score_price",    "type": ["null", "double"], "default": null },
+    { "name": "z_score_volume",   "type": ["null", "double"], "default": null }
+  ]
+}
