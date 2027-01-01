@@ -9,8 +9,8 @@
 #   redis            - z-score baselines + anomaly suppression state
 #   kafka-ui         - lightweight broker/topic inspector (dev convenience)
 #
-# Added in later milestones: flink jobmanager/taskmanager, the simulator,
-# the api server, prometheus, grafana.
+# The simulator, aggregator and api run under the "apps" profile.
+# Added in later milestones: flink jobmanager/taskmanager, prometheus, grafana.
 
 name: pulsetrader
 
@@ -40,6 +40,13 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # --- Retention ---
+      # At ~10K trades/sec the 7-day default would fill a laptop disk in hours.
+      # Cap by age and by size; small segments so the cap actually takes effect
+      # (Kafka never deletes the segment it is still writing to).
+      KAFKA_LOG_RETENTION_MS: 3600000          # 1 hour
+      KAFKA_LOG_RETENTION_BYTES: 268435456     # 256 MB per partition
+      KAFKA_LOG_SEGMENT_BYTES: 134217728       # 128 MB
     volumes:
       - kafka-data:/var/lib/kafka/data
     healthcheck:
@@ -161,6 +168,31 @@ services:
       TIMESCALE_DB: "pulsetrader"
       TIMESCALE_USER: "pulsetrader"
       TIMESCALE_PASSWORD: "pulsetrader"
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ..
+      dockerfile: api/Dockerfile
+    container_name: pulsetrader-api
+    profiles: ["apps"]
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    ports:
+      - "18000:8000"   # 18000 on host to avoid colliding with other local APIs
+    environment:
+      TIMESCALE_HOST: "timescaledb"
+      TIMESCALE_PORT: "5432"
+      TIMESCALE_DB: "pulsetrader"
+      TIMESCALE_USER: "pulsetrader"
+      TIMESCALE_PASSWORD: "pulsetrader"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
     restart: unless-stopped
 
 volumes:

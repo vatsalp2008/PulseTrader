@@ -1,7 +1,8 @@
 """Reference aggregator (Python).
 
-Consumes `raw-trades` (Avro), computes 5s event-time tumbling-window metrics per
-symbol, runs streaming anomaly detection, and writes both to TimescaleDB.
+Consumes `raw-trades` (Avro), computes 1s and 5s event-time tumbling-window
+metrics per symbol, runs anomaly detection on the 1s windows, and writes both to
+TimescaleDB.
 
 This is the DEV / REFERENCE implementation of the stream logic. The Java Flink
 jobs (flink_jobs/) are the authoritative production path; this exists to (1)
@@ -9,13 +10,19 @@ de-risk and exercise the TimescaleDB write path early, (2) power the dashboard
 before Flink is wired in, and (3) serve as a behavioral reference the Flink jobs
 are validated against.
 
-Anomaly detection uses streaming EWMA mean/variance (O(1) per trade, bounded
-memory) rather than re-scanning a rolling buffer.
+Detection scores whole 1s windows, not single trades. At ~1K trades/sec per
+symbol, ordinary noise puts some individual trade past 3 sigma every second, so
+per-trade scoring alerts continuously. Each window's average price and average
+trade size is compared with an EWMA baseline of that symbol's recent windows:
+
+  - a variance floor stops tiny moves in quiet periods from scoring highly
+  - anomalous windows are kept out of the baseline so they can't mask the next
+    one; if they persist, the baseline is rebuilt at the new level
 
 Note on the velocity rule: the spec's literal ">500 trades/sec" threshold is
 miscalibrated for a 10K-events/sec firehose across 8 symbols (per-symbol normal
 rate is already ~1-2K/sec). We instead flag a symbol whose 1-second rate exceeds
-a multiple of its own rolling baseline (with an absolute floor) — robust to total
+a multiple of its own rolling baseline (with an absolute floor), robust to total
 throughput. This deviation is intentional and documented.
 """
 from __future__ import annotations
@@ -40,17 +47,25 @@ RAW_TRADES_TOPIC = os.getenv("RAW_TRADES_TOPIC", "raw-trades")
 GROUP_ID = os.getenv("AGGREGATOR_GROUP_ID", "pulsetrader-reference-aggregator")
 OFFSET_RESET = os.getenv("AGGREGATOR_OFFSET_RESET", "latest")
 
-WINDOW_MS = int(os.getenv("WINDOW_MS", "5000"))         # 5s tumbling windows
+DETECT_MS = 1_000                                       # detection + "1s" metrics
+ROLLUP_MS = 5_000                                       # "5s" metrics
 LATENESS_MS = int(os.getenv("LATENESS_MS", "2000"))     # bounded out-of-orderness
+IDLE_CLOSE_S = float(os.getenv("IDLE_CLOSE_S", "5.0"))  # close a silent symbol's windows
 FLUSH_INTERVAL_S = float(os.getenv("FLUSH_INTERVAL_S", "1.0"))
 
-EWMA_ALPHA = float(os.getenv("EWMA_ALPHA", "0.002"))    # ~slow baseline
-WARMUP = int(os.getenv("WARMUP_TRADES", "300"))
+BASELINE_ALPHA = float(os.getenv("BASELINE_ALPHA", "0.033"))  # ~1 minute of 1s windows
+WARMUP_WINDOWS = int(os.getenv("WARMUP_WINDOWS", "20"))
 PRICE_Z = float(os.getenv("PRICE_Z", "3.0"))
 VOLUME_Z = float(os.getenv("VOLUME_Z", "2.5"))
-VELOCITY_MULT = float(os.getenv("VELOCITY_MULT", "5.0"))
+# Smallest standard deviation used for scoring, as a fraction of the baseline.
+PRICE_SD_FLOOR = float(os.getenv("PRICE_SD_FLOOR", "0.0005"))
+VOLUME_SD_FLOOR = float(os.getenv("VOLUME_SD_FLOOR", "0.20"))
+# A busy symbol can't reach a high multiple: SPY normally gets ~17% of all trades,
+# so even a burst that takes nearly everything is only about 5x.
+VELOCITY_MULT = float(os.getenv("VELOCITY_MULT", "3.0"))
 VELOCITY_FLOOR = int(os.getenv("VELOCITY_FLOOR", "200"))
-VELOCITY_WARMUP = int(os.getenv("VELOCITY_WARMUP", "10"))
+# After this many anomalous windows in a row, accept the new level as normal.
+REBASE_WINDOWS = int(os.getenv("REBASE_WINDOWS", "10"))
 SUPPRESS_MS = int(os.getenv("SUPPRESS_MS", "10000"))     # 10s per (symbol, type)
 
 _RUNNING = True
@@ -63,14 +78,18 @@ class StreamingStats:
 
     def __init__(self, alpha: float) -> None:
         self.alpha = alpha
+        self.reset()
+
+    def reset(self) -> None:
         self.n = 0
         self.mean = 0.0
         self.var = 0.0
 
-    def z(self, x: float) -> float:
-        if self.n == 0 or self.var <= 0:
+    def z(self, x: float, min_sd: float = 0.0) -> float:
+        sd = max(math.sqrt(self.var), min_sd)
+        if self.n == 0 or sd <= 0:
             return 0.0
-        return (x - self.mean) / math.sqrt(self.var)
+        return (x - self.mean) / sd
 
     def update(self, x: float) -> None:
         if self.n == 0:
@@ -83,10 +102,41 @@ class StreamingStats:
         self.n += 1
 
 
-@dataclass
+class Baseline:
+    """Recent normal behaviour of one per-window measurement."""
+
+    def __init__(self, sd_floor: float = 0.0) -> None:
+        self.stats = StreamingStats(BASELINE_ALPHA)
+        self._sd_floor = sd_floor
+        self._anomalous_run = 0
+
+    @property
+    def ready(self) -> bool:
+        return self.stats.n >= WARMUP_WINDOWS
+
+    @property
+    def mean(self) -> float:
+        return self.stats.mean
+
+    def z(self, x: float) -> float:
+        return self.stats.z(x, min_sd=self._sd_floor * abs(self.stats.mean))
+
+    def observe(self, x: float, anomalous: bool) -> None:
+        if not anomalous:
+            self._anomalous_run = 0
+            self.stats.update(x)
+            return
+        self._anomalous_run += 1
+        if self._anomalous_run >= REBASE_WINDOWS:
+            self._anomalous_run = 0
+            self.stats.reset()
+            self.stats.update(x)
+
+
+@dataclass(slots=True)
 class WindowAcc:
     count: int = 0
-    sum_qty: float = 0.0
+    sum_qty: int = 0
     sum_price: float = 0.0
     sum_pq: float = 0.0
     buy_count: int = 0
@@ -99,117 +149,134 @@ class WindowAcc:
         if is_buy:
             self.buy_count += 1
 
+    def merge(self, other: WindowAcc) -> None:
+        self.count += other.count
+        self.sum_qty += other.sum_qty
+        self.sum_price += other.sum_price
+        self.sum_pq += other.sum_pq
+        self.buy_count += other.buy_count
+
+    def metric_row(self, start_ms: int, symbol: str, size: str) -> tuple:
+        avg_price = self.sum_price / self.count
+        vwap = self.sum_pq / self.sum_qty if self.sum_qty > 0 else avg_price
+        return (
+            ts_to_dt(start_ms), symbol, size, round(vwap, 4), self.count, self.sum_qty,
+            round(self.buy_count / self.count, 4), round(avg_price, 4),
+        )
+
 
 @dataclass
 class SymbolState:
-    price_stats: StreamingStats = field(default_factory=lambda: StreamingStats(EWMA_ALPHA))
-    qty_stats: StreamingStats = field(default_factory=lambda: StreamingStats(EWMA_ALPHA))
-    vel_stats: StreamingStats = field(default_factory=lambda: StreamingStats(0.05))
-    vel_second: int | None = None
-    vel_count: int = 0
-    windows: dict[int, WindowAcc] = field(default_factory=dict)
+    windows: dict[int, WindowAcc] = field(default_factory=dict)   # open 1s windows
+    rollups: dict[int, WindowAcc] = field(default_factory=dict)   # open 5s windows
+    max_event_ms: int = 0
+    closed_until_ms: int = 0       # every 1s window ending at or before this is final
+    last_seen: float = 0.0         # monotonic clock, for idle symbols
+    price: Baseline = field(default_factory=lambda: Baseline(PRICE_SD_FLOOR))
+    volume: Baseline = field(default_factory=lambda: Baseline(VOLUME_SD_FLOOR))
+    velocity: Baseline = field(default_factory=Baseline)
     last_alert: dict[str, int] = field(default_factory=dict)
 
 
 class Aggregator:
-    def __init__(self, writer: TimescaleWriter) -> None:
-        self._writer = writer
+    """Pure windowing + detection: trades in, database rows out.
+
+    Event time is tracked per symbol. Trades are keyed by symbol, so each
+    symbol lives in one partition and arrives in order, but partitions are not
+    read in step with each other (especially when catching up after a restart).
+    A shared clock would close slower symbols' windows too early.
+    """
+
+    def __init__(self) -> None:
         self._states: dict[str, SymbolState] = {}
-        self._max_event_ms = 0
-        self.metrics_written = 0
-        self.anomalies_written = 0
+        self.late_dropped = 0
 
-    def process(self, trade: dict) -> list[tuple]:
-        symbol = trade["symbol"]
-        ts = int(trade["timestamp"])
-        price = float(trade["price"])
-        qty = int(trade["quantity"])
-        is_buy = trade["side"] == "BUY"
+    def process(self, trade: dict) -> None:
+        self.add(
+            trade["symbol"], int(trade["timestamp"]), float(trade["price"]),
+            int(trade["quantity"]), trade["side"] == "BUY",
+        )
 
-        self._max_event_ms = max(self._max_event_ms, ts)
+    def add(self, symbol: str, ts: int, price: float, qty: int, is_buy: bool) -> None:
         st = self._states.get(symbol)
         if st is None:
             st = self._states[symbol] = SymbolState()
+        st.last_seen = time.monotonic()
 
-        ws = (ts // WINDOW_MS) * WINDOW_MS
-        acc = st.windows.get(ws)
+        start = ts - ts % DETECT_MS
+        if start < st.closed_until_ms:
+            self.late_dropped += 1     # window already written; same as Flink's default
+            return
+        if ts > st.max_event_ms:
+            st.max_event_ms = ts
+        acc = st.windows.get(start)
         if acc is None:
-            acc = st.windows[ws] = WindowAcc()
+            acc = st.windows[start] = WindowAcc()
         acc.add(price, qty, is_buy)
 
-        return self._detect(symbol, st, ts, price, qty)
-
-    def _suppressed(self, st: SymbolState, kind: str, ts: int) -> bool:
-        last = st.last_alert.get(kind)
-        return last is not None and (ts - last) < SUPPRESS_MS
-
-    def _detect(self, symbol: str, st: SymbolState, ts: int, price: float, qty: int) -> list[tuple]:
+    def flush(self, force: bool = False) -> tuple[list[tuple], list[tuple]]:
+        """Close finished windows. Returns (metric rows, anomaly rows)."""
+        metrics: list[tuple] = []
         alerts: list[tuple] = []
-        t = ts_to_dt(ts)
-
-        # Price spike (two-sided), measured before folding the point into baseline.
-        zp = st.price_stats.z(price)
-        if st.price_stats.n >= WARMUP and abs(zp) > PRICE_Z and not self._suppressed(st, "PRICE_SPIKE", ts):
-            st.last_alert["PRICE_SPIKE"] = ts
-            alerts.append((
-                t, symbol, "PRICE_SPIKE", "HIGH", round(zp, 4), round(price, 4),
-                round(st.price_stats.mean, 4),
-                f"Price deviated {zp:.2f}sigma from rolling mean",
-            ))
-        st.price_stats.update(price)
-
-        # Volume surge (one-sided high).
-        zv = st.qty_stats.z(qty)
-        if st.qty_stats.n >= WARMUP and zv > VOLUME_Z and not self._suppressed(st, "VOLUME_SURGE", ts):
-            st.last_alert["VOLUME_SURGE"] = ts
-            alerts.append((
-                t, symbol, "VOLUME_SURGE", "MEDIUM", round(zv, 4), float(qty),
-                round(st.qty_stats.mean, 4),
-                f"Trade volume {zv:.2f}sigma above rolling mean",
-            ))
-        st.qty_stats.update(qty)
-
-        # Trade velocity (relative to the symbol's own 1s-rate baseline).
-        sec = ts // 1000
-        if st.vel_second is None:
-            st.vel_second = sec
-        elif sec != st.vel_second:
-            rate = st.vel_count
-            base = st.vel_stats.mean if st.vel_stats.n > 0 else float(rate)
-            threshold = max(VELOCITY_FLOOR, VELOCITY_MULT * base)
-            if st.vel_stats.n >= VELOCITY_WARMUP and rate > threshold and not self._suppressed(st, "TRADE_VELOCITY", ts):
-                st.last_alert["TRADE_VELOCITY"] = ts
-                ratio = rate / base if base > 0 else float(rate)
-                alerts.append((
-                    ts_to_dt(st.vel_second * 1000), symbol, "TRADE_VELOCITY", "HIGH",
-                    round(ratio, 4), float(rate), round(base, 4),
-                    f"{rate} trades/s vs ~{base:.0f}/s baseline ({ratio:.1f}x)",
-                ))
-            st.vel_stats.update(rate)
-            st.vel_second = sec
-            st.vel_count = 0
-        st.vel_count += 1
-
-        return alerts
-
-    def flush_windows(self, force: bool = False) -> list[tuple]:
-        cutoff = self._max_event_ms - LATENESS_MS
-        rows: list[tuple] = []
+        now = time.monotonic()
         for symbol, st in self._states.items():
-            for ws in sorted(st.windows.keys()):
-                if not force and ws + WINDOW_MS > cutoff:
-                    continue
-                acc = st.windows.pop(ws)
-                if acc.count == 0:
-                    continue
-                vwap = acc.sum_pq / acc.sum_qty if acc.sum_qty > 0 else acc.sum_price / acc.count
-                rows.append((
-                    ts_to_dt(ws), symbol, "5s",
-                    round(vwap, 4), acc.count, int(acc.sum_qty),
-                    round(acc.buy_count / acc.count, 4),
-                    round(acc.sum_price / acc.count, 4),
+            if force or now - st.last_seen > IDLE_CLOSE_S:
+                watermark = st.max_event_ms + ROLLUP_MS
+            else:
+                watermark = st.max_event_ms - LATENESS_MS
+            self._close(symbol, st, watermark, metrics, alerts)
+        return metrics, alerts
+
+    def _close(
+        self, symbol: str, st: SymbolState, watermark: int,
+        metrics: list[tuple], alerts: list[tuple],
+    ) -> None:
+        for start in sorted(w for w in st.windows if w + DETECT_MS <= watermark):
+            acc = st.windows.pop(start)
+            metrics.append(acc.metric_row(start, symbol, "1s"))
+            alerts.extend(self._detect(symbol, st, start, acc))
+            st.rollups.setdefault(start - start % ROLLUP_MS, WindowAcc()).merge(acc)
+            st.closed_until_ms = start + DETECT_MS
+        for start in sorted(w for w in st.rollups if w + ROLLUP_MS <= watermark):
+            metrics.append(st.rollups.pop(start).metric_row(start, symbol, "5s"))
+            st.closed_until_ms = max(st.closed_until_ms, start + ROLLUP_MS)
+
+    def _detect(self, symbol: str, st: SymbolState, start: int, acc: WindowAcc) -> list[tuple]:
+        alerts: list[tuple] = []
+
+        def check(kind: str, severity: str, baseline: Baseline, observed: float,
+                  score: float, anomalous: bool, description: str) -> None:
+            anomalous = anomalous and baseline.ready
+            last = st.last_alert.get(kind)
+            if anomalous and (last is None or start - last >= SUPPRESS_MS):
+                st.last_alert[kind] = start
+                alerts.append((
+                    ts_to_dt(start), symbol, kind, severity, round(score, 4),
+                    round(observed, 4), round(baseline.mean, 4), description,
                 ))
-        return rows
+            baseline.observe(observed, anomalous)
+
+        # Price spike: two-sided.
+        price = acc.sum_price / acc.count
+        z = st.price.z(price)
+        check("PRICE_SPIKE", "HIGH", st.price, price, z, abs(z) > PRICE_Z,
+              f"1s average price {z:+.1f} sigma from its recent mean")
+
+        # Volume surge: unusually large trades. Uses average trade size so that a
+        # burst of ordinary trades is reported once, as TRADE_VELOCITY.
+        size = acc.sum_qty / acc.count
+        z = st.volume.z(size)
+        check("VOLUME_SURGE", "MEDIUM", st.volume, size, z, z > VOLUME_Z,
+              f"1s average trade size {z:+.1f} sigma from its recent mean")
+
+        # Trade velocity: rate relative to the symbol's own baseline. z_score
+        # carries the rate multiple for this alert type.
+        rate, usual = acc.count, st.velocity.mean
+        multiple = rate / usual if usual > 0 else 0.0
+        check("TRADE_VELOCITY", "HIGH", st.velocity, float(rate), multiple,
+              rate > max(VELOCITY_FLOOR, VELOCITY_MULT * usual),
+              f"{rate:,} trades/s vs about {usual:,.0f}/s normally ({multiple:.1f}x)")
+        return alerts
 
 
 def _install_signal_handlers() -> None:
@@ -241,18 +308,16 @@ def main() -> None:
     writer = TimescaleWriter()
     consumer = _build_consumer()
     consumer.subscribe([RAW_TRADES_TOPIC])
-    agg = Aggregator(writer)
+    agg = Aggregator()
 
     print(
         f"[aggregator] consuming {RAW_TRADES_TOPIC} @ {KAFKA_BOOTSTRAP} (offset={OFFSET_RESET}) "
-        f"-> TimescaleDB; windows={WINDOW_MS}ms",
+        f"-> TimescaleDB; windows=1s,5s",
         flush=True,
     )
 
-    anomaly_batch: list[tuple] = []
     last_flush = time.perf_counter()
-    processed = 0
-    decode_errors = 0
+    processed = decode_errors = metrics_written = anomalies_written = 0
 
     while _RUNNING:
         msg = consumer.poll(0.2)
@@ -261,7 +326,7 @@ def main() -> None:
                 decode_errors += 1
             else:
                 try:
-                    anomaly_batch.extend(agg.process(msg.value()))
+                    agg.process(msg.value())
                     processed += 1
                 except Exception as exc:  # malformed record -> count, don't die
                     decode_errors += 1
@@ -270,28 +335,29 @@ def main() -> None:
 
         now = time.perf_counter()
         if now - last_flush >= FLUSH_INTERVAL_S:
-            metric_rows = agg.flush_windows()
-            writer.write_metrics(metric_rows)
-            writer.write_anomalies(anomaly_batch)
-            agg.metrics_written += len(metric_rows)
-            agg.anomalies_written += len(anomaly_batch)
+            metrics, alerts = agg.flush()
+            writer.write_metrics(metrics)
+            writer.write_anomalies(alerts)
+            metrics_written += len(metrics)
+            anomalies_written += len(alerts)
             print(
-                f"[aggregator] processed={processed:,} | metric_rows+={len(metric_rows)} "
-                f"(total {agg.metrics_written:,}) | anomalies+={len(anomaly_batch)} "
-                f"(total {agg.anomalies_written}) | decode_errors={decode_errors}",
+                f"[aggregator] processed={processed:,} | metric_rows+={len(metrics)} "
+                f"(total {metrics_written:,}) | anomalies+={len(alerts)} "
+                f"(total {anomalies_written}) | late={agg.late_dropped} | decode_errors={decode_errors}",
                 flush=True,
             )
-            anomaly_batch = []
             last_flush = now
 
-    # Drain on shutdown.
-    writer.write_metrics(agg.flush_windows(force=True))
-    writer.write_anomalies(anomaly_batch)
+    # Write what's open on shutdown. After a restart the rest of each of these
+    # windows may arrive; the upsert keeps the fuller version.
+    metrics, alerts = agg.flush(force=True)
+    writer.write_metrics(metrics)
+    writer.write_anomalies(alerts)
     consumer.close()
     writer.close()
     print(
-        f"[aggregator] done. metrics_written={agg.metrics_written:,} "
-        f"anomalies_written={agg.anomalies_written}",
+        f"[aggregator] done. metrics_written={metrics_written + len(metrics):,} "
+        f"anomalies_written={anomalies_written + len(alerts)}",
         flush=True,
     )
 

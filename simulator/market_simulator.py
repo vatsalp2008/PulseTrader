@@ -16,6 +16,7 @@ import math
 import signal
 import time
 import uuid
+from dataclasses import dataclass
 
 import numpy as np
 from confluent_kafka import SerializingProducer
@@ -27,6 +28,76 @@ from simulator import config
 from simulator.anomaly_injector import AnomalyInjector
 
 _RUNNING = True
+
+
+@dataclass
+class TradeBatch:
+    """One symbol's trades for one batch, as parallel arrays."""
+
+    symbol: str
+    prices: np.ndarray
+    quantities: np.ndarray
+    is_buy: np.ndarray
+    is_limit: np.ndarray
+    trader_ids: np.ndarray
+
+
+class TradeGenerator:
+    """The market model: GBM prices, log-normal sizes, injected anomalies.
+
+    Free of Kafka and wall-clock time, so the detector evaluation can run the
+    same model the live simulator uses, faster than real time.
+    """
+
+    def __init__(self, rng: np.random.Generator, injector: AnomalyInjector) -> None:
+        self._rng = rng
+        self._injector = injector
+        params = [config.SYMBOL_PARAMS[s] for s in config.SYMBOLS]
+        self._prices = {s: p["base_price"] for s, p in config.SYMBOL_PARAMS.items()}
+        self._weights = np.array([p["weight"] for p in params])
+        self._events_per_batch = max(config.EVENTS_PER_SECOND // config.BATCHES_PER_SECOND, 1)
+
+        mus = np.array([p["mu"] for p in params])
+        sigmas = np.array([p["sigma"] for p in params])
+        dt_years = 1.0 / config.BATCHES_PER_SECOND / config.SECONDS_PER_TRADING_YEAR
+        self._drift = (mus - 0.5 * sigmas**2) * dt_years
+        self._diffusion = sigmas * math.sqrt(dt_years)
+
+    def next_batch(self, now_ms: int) -> list[TradeBatch]:
+        rng = self._rng
+        self._injector.maybe_start(now_ms)
+
+        # Advance each symbol's price one GBM step.
+        steps = np.exp(self._drift + self._diffusion * rng.standard_normal(len(config.SYMBOLS)))
+        for i, s in enumerate(config.SYMBOLS):
+            self._prices[s] *= float(steps[i])
+
+        # Allocate this batch's events across symbols, boosting any symbol under
+        # an active velocity episode.
+        weights = self._weights * np.array(
+            [self._injector.velocity_multiplier(s) for s in config.SYMBOLS]
+        )
+        counts = rng.multinomial(self._events_per_batch, weights / weights.sum())
+
+        batches = []
+        for symbol, n in zip(config.SYMBOLS, counts.tolist()):
+            if n == 0:
+                continue
+            prices = self._prices[symbol] * (1.0 + rng.normal(0.0, config.MICRO_NOISE_SIGMA, n))
+            quantities = rng.lognormal(config.VOLUME_LOG_MEAN, config.VOLUME_LOG_SIGMA, n)
+            is_buy = rng.random(n) < config.BUY_PROBABILITY
+            is_limit = rng.random(n) < config.LIMIT_ORDER_PROBABILITY
+            trader_ids = rng.integers(0, config.NUM_TRADERS, n)
+            price_mult, volume_mult = self._injector.multipliers(symbol)
+            batches.append(TradeBatch(
+                symbol=symbol,
+                prices=np.round(prices * price_mult, 2),
+                quantities=np.clip((quantities * volume_mult).astype(np.int64), 1, config.MAX_QUANTITY),
+                is_buy=is_buy,
+                is_limit=is_limit,
+                trader_ids=trader_ids,
+            ))
+        return batches
 
 
 def _install_signal_handlers() -> None:
@@ -91,15 +162,9 @@ def main() -> None:
         enabled=config.ANOMALY_ENABLED,
     )
 
-    prices = {s: p["base_price"] for s, p in config.SYMBOL_PARAMS.items()}
-    base_weights = np.array([config.SYMBOL_PARAMS[s]["weight"] for s in config.SYMBOLS])
-    mus = np.array([config.SYMBOL_PARAMS[s]["mu"] for s in config.SYMBOLS])
-    sigmas = np.array([config.SYMBOL_PARAMS[s]["sigma"] for s in config.SYMBOLS])
+    generator = TradeGenerator(rng, injector)
     exchanges = {s: config.SYMBOL_PARAMS[s]["exchange"] for s in config.SYMBOLS}
-
     batch_interval = 1.0 / config.BATCHES_PER_SECOND
-    events_per_batch = max(config.EVENTS_PER_SECOND // config.BATCHES_PER_SECOND, 1)
-    dt_years = batch_interval / config.SECONDS_PER_TRADING_YEAR
 
     print(
         f"[simulator] target {config.EVENTS_PER_SECOND}/s across {len(config.SYMBOLS)} symbols "
@@ -115,52 +180,28 @@ def main() -> None:
         batch_start = time.perf_counter()
         now_ms = int(time.time() * 1000)
 
-        injector.maybe_start(now_ms)
-
-        # Advance each symbol's price one GBM step.
-        z = rng.standard_normal(len(config.SYMBOLS))
-        drift = (mus - 0.5 * sigmas**2) * dt_years
-        diffusion = sigmas * math.sqrt(dt_years) * z
-        for i, s in enumerate(config.SYMBOLS):
-            prices[s] *= math.exp(drift[i] + diffusion[i])
-
-        # Allocate this batch's events across symbols, boosting any symbol under
-        # an active velocity episode.
-        weights = base_weights * np.array(
-            [injector.velocity_multiplier(s) for s in config.SYMBOLS]
-        )
-        counts = rng.multinomial(events_per_batch, weights / weights.sum())
-
-        for i, symbol in enumerate(config.SYMBOLS):
-            n = int(counts[i])
-            if n == 0:
-                continue
-
-            base_price = prices[symbol]
-            ev_prices = base_price * (1.0 + rng.normal(0.0, config.MICRO_NOISE_SIGMA, n))
-            ev_qty = rng.lognormal(config.VOLUME_LOG_MEAN, config.VOLUME_LOG_SIGMA, n)
-            is_buy = rng.random(n) < config.BUY_PROBABILITY
-            is_limit = rng.random(n) < config.LIMIT_ORDER_PROBABILITY
-            trader_ids = rng.integers(0, config.NUM_TRADERS, n)
-            pmult, vmult = injector.multipliers(symbol)
-
-            for j in range(n):
-                price = round(ev_prices[j] * pmult, 2)
-                qty = min(max(int(ev_qty[j] * vmult), 1), config.MAX_QUANTITY)
+        for batch in generator.next_batch(now_ms):
+            for price, qty, is_buy, is_limit, trader_id in zip(
+                batch.prices.tolist(),
+                batch.quantities.tolist(),
+                batch.is_buy.tolist(),
+                batch.is_limit.tolist(),
+                batch.trader_ids.tolist(),
+            ):
                 event = {
                     "event_id": str(uuid.uuid4()),
-                    "symbol": symbol,
+                    "symbol": batch.symbol,
                     "timestamp": now_ms,
                     "price": price,
                     "quantity": qty,
-                    "side": "BUY" if is_buy[j] else "SELL",
-                    "trader_id": f"T-{int(trader_ids[j]):05d}",
-                    "exchange": exchanges[symbol],
-                    "order_type": "LIMIT" if is_limit[j] else "MARKET",
+                    "side": "BUY" if is_buy else "SELL",
+                    "trader_id": f"T-{trader_id:05d}",
+                    "exchange": exchanges[batch.symbol],
+                    "order_type": "LIMIT" if is_limit else "MARKET",
                 }
-                _produce(producer, event, symbol)
+                _produce(producer, event, batch.symbol)
 
-            produced_window += n
+            produced_window += len(batch.prices)
             producer.poll(0)
 
         _maybe_log_stats(stats, injector, produced_window, last_stats)

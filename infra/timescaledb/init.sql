@@ -23,6 +23,11 @@ SELECT create_hypertable('trade_metrics', 'time', if_not_exists => TRUE);
 CREATE INDEX IF NOT EXISTS idx_trade_metrics_symbol_time
     ON trade_metrics (symbol, time DESC);
 
+-- One row per window. Lets the writer upsert, so a replay after a restart
+-- updates the existing row instead of adding a second, partial one.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_trade_metrics_window
+    ON trade_metrics (symbol, window_size, time DESC);
+
 -- ---------------------------------------------------------------------------
 -- anomaly_events: alerts emitted by the anomaly detector job
 -- ---------------------------------------------------------------------------

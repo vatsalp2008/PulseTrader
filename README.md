@@ -4,9 +4,13 @@
 
 PulseTrader ingests simulated market trade events, processes them in real time with Apache Flink (windowed VWAP / volume / z-score aggregation + statistical anomaly detection), persists metrics to TimescaleDB, and streams live updates to a React dashboard over WebSocket. It mirrors the streaming-risk architecture used at trading and fintech firms — without a live brokerage API.
 
+![Dashboard showing live prices, a VWAP chart with anomaly markers, and the anomaly feed](docs/dashboard.png)
+
 ---
 
 ## Architecture
+
+The diagram shows the full design. The Flink jobs, volume heatmap and health panel are not built yet; see [Build status](#build-status).
 
 ```
 [Market Simulator]              Python · GBM price model · ~10K events/sec
@@ -36,7 +40,7 @@ PulseTrader ingests simulated market trade events, processes them in real time w
 - **Avro + Schema Registry from day one** — enforced producer/consumer contracts, backward-compatible schema evolution, compact binary encoding.
 - **TimescaleDB over a generic TSDB** — SQL + hypertables + continuous aggregates for fast dashboard range queries and anomaly-correlation joins.
 
-Full rationale lives in [`docs/`](docs/) (ADRs — added as each subsystem lands).
+Full write-ups (ADRs) are planned for M7.
 
 ---
 
@@ -46,7 +50,7 @@ Full rationale lives in [`docs/`](docs/) (ADRs — added as each subsystem lands
 
 | Metric | Target | Measured |
 |---|---|---|
-| Ingestion throughput | 10,000 events/sec | _TBD_ |
+| Ingestion throughput | 10,000 events/sec | ~9,500 events/sec (one simulator process, one aggregator, on a laptop) |
 | End-to-end p99 latency | < 50 ms | _TBD_ |
 | Anomaly alert-storm reduction (10s suppression) | — | _TBD_ |
 | Dashboard range query (24h) | < 100 ms | _TBD_ |
@@ -55,14 +59,19 @@ Full rationale lives in [`docs/`](docs/) (ADRs — added as each subsystem lands
 
 ## Quick start
 
+You need Docker, Node 22.12+ and, for the tests, [uv](https://docs.astral.sh/uv/).
+
 ```bash
 make up         # start Kafka (KRaft), Schema Registry, TimescaleDB, Redis + create topics
 make simulate   # start the market simulator
-make api        # start FastAPI + WebSocket server
-make dashboard  # start the React dev server, then open http://localhost:5173
+make aggregate  # start the aggregator: trades in, metrics and anomalies out to TimescaleDB
+make api        # start the FastAPI + WebSocket server on http://localhost:18000
+make dashboard  # start the dashboard, then open http://localhost:15173
 ```
 
-`make help` lists every command. `make down` stops everything; `make reset` wipes data and restarts clean.
+`simulate`, `aggregate` and `api` run in the background and then follow their logs; Ctrl-C stops following, not the service.
+
+`make help` lists every command. `make down` stops everything; `make reset` wipes data and restarts clean. `make test` runs all tests.
 
 ---
 
@@ -71,13 +80,14 @@ make dashboard  # start the React dev server, then open http://localhost:5173
 ```
 pulsetrader/
 ├── simulator/      Python market simulator (GBM prices, lognormal volume, anomaly injection)
-├── flink_jobs/     Java 17 Flink jobs: normalizer, windowed aggregator, anomaly detector
+├── flink_jobs/     (M5) Java 17 Flink jobs: normalizer, windowed aggregator, anomaly detector
+├── pipeline/       Python reference aggregator: windowed metrics + anomaly detection
 ├── api/            FastAPI + WebSocket server + TimescaleDB queries
-├── dashboard/      React 19 + TypeScript dashboard (Recharts, D3, Zustand, Tailwind)
+├── dashboard/      React 19 + TypeScript dashboard (Recharts, Zustand, Tailwind)
 ├── schemas/        Avro schemas (trade_event, processed_trade, anomaly_alert)
 ├── infra/          docker-compose, TimescaleDB init, Prometheus + Grafana config
-├── tests/          pytest suites for simulator + stream logic
-├── docs/           Architecture Decision Records
+├── tests/          pytest suites for the aggregator, detector, and API
+├── docs/           Screenshot; Architecture Decision Records to come (M7)
 └── Makefile        reproducible dev workflow
 ```
 
@@ -89,13 +99,27 @@ This repo is built milestone by milestone; each milestone is independently runna
 
 - [x] **M1** — Infra foundation: docker-compose (Kafka KRaft, Schema Registry, TimescaleDB, Redis), Makefile, schema bootstrap *(verified: all healthy, 4 topics, hypertables + continuous aggregate)*
 - [x] **M2** — Market simulator → `raw-trades` *(verified: ~9.5K events/sec single-process, 0 errors, Avro auto-registered)*
-- [x] **M3** — Reference aggregator → TimescaleDB *(verified: 5s-window metrics + all 3 anomaly types land in both hypertables; detector calibration is a known TODO — see below)*
-- [ ] **M4** — FastAPI + WebSocket + minimal dashboard (end-to-end slice)
+- [x] **M3** — Reference aggregator → TimescaleDB *(verified: 1s and 5s metrics, all 3 anomaly types, one row per window across restarts)*
+- [x] **M4** — FastAPI + WebSocket + minimal dashboard *(verified: simulator to browser, live updates resume by themselves after an API or aggregator restart with no duplicate or missing windows)*
 - [ ] **M5** — Flink jobs (normalize / aggregate / detect) — authoritative stream path
 - [ ] **M6** — Full dashboard panels + DLQ + suppression
 - [ ] **M7** — Prometheus/Grafana, measured perf, ADRs, tests
 
-> **Known TODO (M3 dev detector):** the Python reference detector over-fires PRICE_SPIKE/VOLUME_SURGE on natural micro-noise (EWMA per-trade z-score with too small a variance estimate). The authoritative fix — window-level z-scores with a variance floor — lands in the Flink detector (M5). The reference aggregator (`pipeline/`) exists to de-risk the DB path and power the early dashboard, not to be the production detector.
+### Anomaly detection
+
+The aggregator scores each symbol's 1-second windows against its recent history. An earlier version scored single trades, which at ~1,000 trades/sec per symbol raised about 98 alerts a minute from ordinary noise.
+
+`make detector-eval` runs the simulator's market model offline and compares alerts with the anomalies it injected. Over 354 simulated minutes at 10,000 trades/sec, using random seeds not used for tuning:
+
+| Anomaly | Injected | Caught |
+|---|---|---|
+| Price spike | 344 | 98% |
+| Trade velocity | 332 | 99% |
+| Volume surge | 360 | 99% |
+
+That came with 0.05 false alerts a minute. These results are for simulated anomalies, which are larger and cleaner than real market events.
+
+The Python aggregator (`pipeline/`) is the reference the Flink jobs (M5) will be checked against. Until then, the API reads live updates from TimescaleDB, because nothing publishes to `processed-trades` or `anomaly-alerts` yet.
 
 ---
 

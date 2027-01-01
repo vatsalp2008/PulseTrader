@@ -1,0 +1,99 @@
+"""The live feed: overlap handling, fan-out, and surviving outages."""
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from api.live import CLIENT_QUEUE_SIZE, Channel, NewRows, tail
+from api.models import Metric
+
+T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def row(second, symbol="AAPL"):
+    return Metric(
+        time=T0 + timedelta(seconds=second), symbol=symbol, window_size="1s", vwap=1.0,
+        trade_count=1, volume=1, buy_ratio=0.5, avg_price=1.0,
+    )
+
+
+def key(r):
+    return (r.time, r.symbol, r.window_size)
+
+
+def test_overlapping_reads_yield_each_row_once():
+    new = NewRows(key)
+    assert new.take([row(1), row(2)]) == [row(1), row(2)]
+    assert new.take([row(1), row(2), row(3)]) == [row(3)]
+
+
+def test_row_that_appears_late_is_still_delivered():
+    new = NewRows(key)
+    new.take([row(1), row(3)])
+    assert new.take([row(1), row(2), row(3)]) == [row(2)]
+
+
+def test_memory_is_bounded_by_the_overlap():
+    new = NewRows(key)
+    for s in range(1000):
+        new.take([row(i) for i in range(max(0, s - 29), s + 1)])
+    assert len(new._seen) == 30
+
+
+def test_slow_client_is_dropped_without_affecting_others():
+    channel = Channel()
+    slow, healthy = channel.join(), channel.join()
+    for i in range(CLIENT_QUEUE_SIZE + 1):
+        channel.publish(str(i))
+        healthy.queue.get_nowait()
+    assert slow.too_slow.is_set()
+    assert not healthy.too_slow.is_set()
+    assert len(channel) == 1
+
+
+@pytest.fixture
+def run_tail():
+    tasks = []
+
+    def start(fetch, channel):
+        tasks.append(asyncio.create_task(tail(fetch, key, channel, poll_seconds=0)))
+
+    yield start
+    for task in tasks:
+        task.cancel()
+
+
+async def test_tail_sends_new_rows_but_not_history(run_tail):
+    table = [row(1)]
+    channel = Channel()
+    client = channel.join()
+    reads = 0
+
+    async def fetch():
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            table.append(row(2))
+        return list(table)
+
+    run_tail(fetch, channel)
+    sent = json.loads(await asyncio.wait_for(client.queue.get(), 1))
+    assert [r["time"] for r in sent] == ["2026-01-01T00:00:02Z"]
+    assert client.queue.empty()
+
+
+async def test_tail_recovers_from_a_database_outage(run_tail):
+    channel = Channel()
+    client = channel.join()
+    reads = iter([[row(1)], ConnectionError("down"), ConnectionError("down"), [row(1), row(2)]])
+
+    async def fetch():
+        result = next(reads, [])
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    run_tail(fetch, channel)
+    sent = json.loads(await asyncio.wait_for(client.queue.get(), 1))
+    assert len(sent) == 1

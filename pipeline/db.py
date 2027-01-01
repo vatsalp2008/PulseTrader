@@ -31,7 +31,12 @@ class TimescaleWriter:
         self._conn.autocommit = True
 
     def write_metrics(self, rows: list[tuple]) -> None:
-        """rows: (time, symbol, window_size, vwap, trade_count, volume, buy_ratio, avg_price)"""
+        """rows: (time, symbol, window_size, vwap, trade_count, volume, buy_ratio, avg_price)
+
+        Upserts on (symbol, window_size, time). After a restart Kafka may replay
+        trades for a window that was already written; the more complete version
+        of that window wins, so there is always exactly one row per window.
+        """
         if not rows:
             return
         with self._conn.cursor() as cur:
@@ -41,6 +46,13 @@ class TimescaleWriter:
                 INSERT INTO trade_metrics
                     (time, symbol, window_size, vwap, trade_count, volume, buy_ratio, avg_price)
                 VALUES %s
+                ON CONFLICT (symbol, window_size, time) DO UPDATE SET
+                    vwap        = EXCLUDED.vwap,
+                    trade_count = EXCLUDED.trade_count,
+                    volume      = EXCLUDED.volume,
+                    buy_ratio   = EXCLUDED.buy_ratio,
+                    avg_price   = EXCLUDED.avg_price
+                WHERE EXCLUDED.trade_count > trade_metrics.trade_count
                 """,
                 rows,
             )

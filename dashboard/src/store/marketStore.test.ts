@@ -1,0 +1,142 @@
+import { beforeEach, expect, test, vi } from 'vitest'
+import type { FeedHandlers, MarketSource } from '../data/MarketSource'
+import type { Anomaly, Metric, Range } from '../types'
+import { createMarketStore } from './marketStore'
+
+const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString()
+
+const metric = (second: number, symbol = 'AAPL', vwap = 100, window_size: '1s' | '5s' = '1s'): Metric => ({
+  time: at(second), symbol, window_size, vwap, trade_count: 1, volume: 1, buy_ratio: 0.5, avg_price: vwap,
+})
+
+const anomaly = (second: number): Anomaly => ({
+  time: at(second), symbol: 'AAPL', alert_type: 'PRICE_SPIKE', severity: 'HIGH',
+  z_score: 5, observed: 1, baseline: 1, description: '',
+})
+
+const summary = (symbol: string) => ({
+  symbol, last_price: 1, last_time: at(0), reference_price: 1, reference_time: at(0),
+})
+
+let feed: FeedHandlers
+let source: MarketSource & { metrics: ReturnType<typeof vi.fn> }
+
+beforeEach(() => {
+  source = {
+    symbols: async () => [summary('AAPL'), summary('SPY')],
+    metrics: vi.fn(async (_range: Range, _symbol?: string): Promise<Metric[]> => []),
+    anomalies: async () => [anomaly(1)],
+    subscribe: (handlers) => {
+      feed = handlers
+      return () => {}
+    },
+  }
+})
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+async function connected() {
+  const store = createMarketStore(source)
+  store.getState().start()
+  feed.onConnected(true)
+  await settle()
+  return store
+}
+
+test('history and live updates overlap without duplicates', async () => {
+  source.metrics.mockImplementation(async () => [metric(1), metric(2)])
+  const store = await connected()
+  feed.onMetrics([metric(2), metric(3)])
+  feed.onAnomalies([anomaly(1), anomaly(9)])
+  expect(store.getState().series.map((m) => m.time)).toEqual([at(1), at(2), at(3)])
+  expect(store.getState().recent.AAPL).toHaveLength(3)
+  expect(store.getState().anomalies).toHaveLength(2)
+})
+
+test('windows that arrive out of order are put in order', async () => {
+  const store = await connected()
+  feed.onMetrics([metric(3)])
+  feed.onMetrics([metric(2)])
+  expect(store.getState().series.map((m) => m.time)).toEqual([at(2), at(3)])
+})
+
+test('data older than the selected range is discarded', async () => {
+  const store = await connected()
+  store.getState().select({ range: '1m' })
+  await settle()
+  for (let s = 0; s < 200; s++) feed.onMetrics([metric(s)])
+  expect(store.getState().series).toHaveLength(60)
+  expect(store.getState().recent.AAPL).toHaveLength(60)
+})
+
+test('the chart only takes the selected symbol and window size', async () => {
+  const store = await connected()
+  feed.onMetrics([metric(5), metric(5, 'SPY'), metric(5, 'AAPL', 1, '5s')])
+  expect(store.getState().series).toEqual([metric(5)])
+  store.getState().select({ range: '1h' })
+  await settle()
+  expect(store.getState().series).toEqual([])
+  feed.onMetrics([metric(6), metric(5, 'AAPL', 1, '5s')])
+  expect(store.getState().series.map((m) => m.window_size)).toEqual(['5s'])
+})
+
+test('a slow response for an earlier selection is ignored', async () => {
+  const store = await connected()
+  let answerAapl!: (rows: Metric[]) => void
+  source.metrics.mockImplementation((_range: Range, symbol?: string) =>
+    symbol === 'AAPL'
+      ? new Promise((resolve) => (answerAapl = resolve))
+      : Promise.resolve([metric(1, 'SPY', 500)]),
+  )
+  store.getState().select({ symbol: 'AAPL' })
+  store.getState().select({ symbol: 'SPY' })
+  await settle()
+  answerAapl([metric(1, 'AAPL', 100)])
+  await settle()
+  expect(store.getState().series.map((m) => m.symbol)).toEqual(['SPY'])
+  expect(store.getState().seriesLoading).toBe(false)
+})
+
+test('reconnecting reloads history and keeps the selection', async () => {
+  const store = await connected()
+  store.getState().select({ symbol: 'SPY' })
+  await settle()
+  feed.onConnected(false)
+  expect(store.getState().connected).toBe(false)
+  source.metrics.mockImplementation(async (_range: Range, symbol?: string) => (symbol ? [metric(7, symbol)] : []))
+  feed.onConnected(true)
+  await settle()
+  expect(store.getState().symbol).toBe('SPY')
+  expect(store.getState().series).toEqual([metric(7, 'SPY')])
+})
+
+test('a failed request is reported and clears after recovery', async () => {
+  source.metrics.mockRejectedValueOnce(new Error('/api/metrics returned 500'))
+  const store = await connected()
+  expect(store.getState().error).toContain('500')
+  feed.onConnected(true)
+  await settle()
+  expect(store.getState().error).toBeNull()
+})
+
+test('live rows during a symbol change never mix with the previous symbol', async () => {
+  const store = await connected()
+  feed.onMetrics([metric(1)])
+  let answer!: (rows: Metric[]) => void
+  source.metrics.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+  store.getState().select({ symbol: 'SPY' })
+  feed.onMetrics([metric(3, 'SPY')])
+  expect(store.getState().series).toEqual([metric(1)])
+  answer([metric(2, 'SPY')])
+  await settle()
+  expect(store.getState().series).toEqual([metric(2, 'SPY'), metric(3, 'SPY')])
+})
+
+test('a failed load never leaves the previous symbol under the new name', async () => {
+  const store = await connected()
+  feed.onMetrics([metric(1)])
+  source.metrics.mockRejectedValueOnce(new Error('down'))
+  store.getState().select({ symbol: 'SPY' })
+  await settle()
+  expect(store.getState().series).toEqual([])
+})

@@ -1,0 +1,128 @@
+"""Windowing and detection logic, without Kafka or a database."""
+import pytest
+
+from pipeline import reference_aggregator as ra
+from pipeline.reference_aggregator import Aggregator
+
+T0 = 1_700_000_000_000  # a whole 5s boundary
+
+
+def add_second(agg, second, symbol="AAPL", price=100.0, qty=10, n=300):
+    for i in range(n):
+        agg.add(symbol, T0 + second * 1000 + i * 1000 // n, price, qty, i % 2 == 0)
+
+
+def rows(metrics, size):
+    return [m for m in metrics if m[2] == size]
+
+
+def warm_up(agg, seconds=30, **kwargs):
+    for s in range(seconds):
+        add_second(agg, s, **kwargs)
+    _, alerts = agg.flush()
+    assert alerts == []
+    return seconds
+
+
+def test_vwap_is_weighted_by_quantity():
+    agg = Aggregator()
+    agg.add("AAPL", T0, 100.0, 1, True)
+    agg.add("AAPL", T0 + 10, 200.0, 3, False)
+    metrics, _ = agg.flush(force=True)
+    (_, symbol, _, vwap, count, volume, buy_ratio, avg_price), = rows(metrics, "1s")
+    assert (symbol, vwap, count, volume, buy_ratio, avg_price) == ("AAPL", 175.0, 2, 4, 0.5, 150.0)
+
+
+def test_5s_window_is_the_sum_of_its_1s_windows():
+    agg = Aggregator()
+    for s in range(5):
+        add_second(agg, s, price=100.0 + s, qty=s + 1)
+    metrics, _ = agg.flush(force=True)
+    ones, (five,) = rows(metrics, "1s"), rows(metrics, "5s")
+    assert len(ones) == 5
+    assert five[4] == sum(m[4] for m in ones)
+    assert five[5] == sum(m[5] for m in ones)
+    assert five[3] == pytest.approx(sum(m[3] * m[5] for m in ones) / five[5], abs=1e-4)
+
+
+def test_window_stays_open_until_lateness_has_passed():
+    agg = Aggregator()
+    add_second(agg, 0)
+    agg.add("AAPL", T0 + 2_999, 100.0, 1, True)
+    assert agg.flush()[0] == []
+    agg.add("AAPL", T0 + 3_000, 100.0, 1, True)
+    assert len(rows(agg.flush()[0], "1s")) == 1
+
+
+def test_late_trade_is_dropped_instead_of_reopening_a_window():
+    agg = Aggregator()
+    add_second(agg, 0)
+    add_second(agg, 4)
+    assert len(rows(agg.flush()[0], "1s")) == 1
+    agg.add("AAPL", T0 + 500, 100.0, 1, True)
+    assert agg.late_dropped == 1
+    starts = [m[0] for m in rows(agg.flush(force=True)[0], "1s")]
+    assert starts == [ra.ts_to_dt(T0 + 4_000)]
+
+
+def test_symbol_running_ahead_does_not_close_another_symbols_windows():
+    """Partitions catch up at different speeds after a restart."""
+    agg = Aggregator()
+    for s in range(20):
+        add_second(agg, s, symbol="SPY")
+    add_second(agg, 0, symbol="AAPL", n=100)
+    agg.flush()
+    add_second(agg, 0, symbol="AAPL", n=100)
+    metrics, _ = agg.flush(force=True)
+    aapl = [m for m in rows(metrics, "1s") if m[1] == "AAPL"]
+    assert [m[4] for m in aapl] == [200]
+    assert agg.late_dropped == 0
+
+
+def test_silent_symbol_still_gets_its_last_window_written(monkeypatch):
+    agg = Aggregator()
+    add_second(agg, 0)
+    assert agg.flush()[0] == []
+    later = ra.time.monotonic() + ra.IDLE_CLOSE_S + 1
+    monkeypatch.setattr(ra.time, "monotonic", lambda: later)
+    assert {m[2] for m in agg.flush()[0]} == {"1s", "5s"}
+
+
+@pytest.mark.parametrize("change, kind", [
+    ({"price": 103.0}, "PRICE_SPIKE"),
+    ({"price": 97.0}, "PRICE_SPIKE"),
+    ({"qty": 80}, "VOLUME_SURGE"),
+    ({"n": 1800}, "TRADE_VELOCITY"),
+])
+def test_each_anomaly_raises_only_its_own_alert(change, kind):
+    agg = Aggregator()
+    s = warm_up(agg)
+    add_second(agg, s, **change)
+    _, alerts = agg.flush(force=True)
+    assert [a[2] for a in alerts] == [kind]
+
+
+def test_repeat_alerts_are_suppressed_for_ten_seconds():
+    agg = Aggregator()
+    s = warm_up(agg)
+    for offset in (0, 3, 6, 11):
+        add_second(agg, s + offset, price=105.0)
+    _, alerts = agg.flush(force=True)
+    assert [a[0] for a in alerts] == [ra.ts_to_dt(T0 + (s + o) * 1000) for o in (0, 11)]
+
+
+def test_lasting_price_change_becomes_the_new_normal():
+    agg = Aggregator()
+    s = warm_up(agg)
+    for extra in range(120):
+        add_second(agg, s + extra, price=110.0)
+    _, alerts = agg.flush(force=True)
+    assert len(alerts) == 1
+
+
+def test_no_alerts_before_the_baseline_is_ready():
+    agg = Aggregator()
+    for s in range(5):
+        add_second(agg, s)
+    add_second(agg, 5, price=150.0)
+    assert agg.flush(force=True)[1] == []
