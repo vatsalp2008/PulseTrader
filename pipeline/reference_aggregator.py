@@ -34,6 +34,7 @@ import time
 from dataclasses import dataclass, field
 
 from confluent_kafka import DeserializingConsumer
+from confluent_kafka.error import ConsumeError
 from confluent_kafka.schema_registry import SchemaRegistryClient
 from confluent_kafka.schema_registry.avro import AvroDeserializer
 from confluent_kafka.serialization import StringDeserializer
@@ -178,6 +179,17 @@ class SymbolState:
     last_alert: dict[str, int] = field(default_factory=dict)
 
 
+def is_valid(trade: dict, now_ms: float) -> bool:
+    """Same rules as TradeValidator in flink_jobs/."""
+    return (
+        bool(trade["event_id"].strip()) and bool(trade["symbol"].strip())
+        and 0 < trade["price"] <= 1_000_000
+        and 0 < trade["quantity"] <= 10_000_000
+        # A timestamp from the future would make every trade after it look late.
+        and 0 < trade["timestamp"] <= now_ms + 5_000
+    )
+
+
 class Aggregator:
     """Pure windowing + detection: trades in, database rows out.
 
@@ -317,21 +329,25 @@ def main() -> None:
     )
 
     last_flush = time.perf_counter()
-    processed = decode_errors = metrics_written = anomalies_written = 0
+    processed = rejected = metrics_written = anomalies_written = 0
 
     while _RUNNING:
-        msg = consumer.poll(0.2)
-        if msg is not None:
-            if msg.error():
-                decode_errors += 1
-            else:
-                try:
-                    agg.process(msg.value())
+        # A bad record must not stop the pipeline: restarting would only meet the
+        # same record again. Count it and move on. (The Flink normalizer also
+        # keeps rejects, in the dead-letter queue.)
+        try:
+            msg = consumer.poll(0.2)
+            if msg is not None:
+                trade = msg.value()
+                if is_valid(trade, time.time() * 1000):
+                    agg.process(trade)
                     processed += 1
-                except Exception as exc:  # malformed record -> count, don't die
-                    decode_errors += 1
-                    if decode_errors <= 5:
-                        print(f"[aggregator] process error: {exc}", flush=True)
+                else:
+                    rejected += 1
+        except ConsumeError as exc:
+            rejected += 1
+            if rejected <= 5:
+                print(f"[aggregator] skipped a bad record: {exc}", flush=True)
 
         now = time.perf_counter()
         if now - last_flush >= FLUSH_INTERVAL_S:
@@ -343,7 +359,7 @@ def main() -> None:
             print(
                 f"[aggregator] processed={processed:,} | metric_rows+={len(metrics)} "
                 f"(total {metrics_written:,}) | anomalies+={len(alerts)} "
-                f"(total {anomalies_written}) | late={agg.late_dropped} | decode_errors={decode_errors}",
+                f"(total {anomalies_written}) | late={agg.late_dropped} | rejected={rejected}",
                 flush=True,
             )
             last_flush = now

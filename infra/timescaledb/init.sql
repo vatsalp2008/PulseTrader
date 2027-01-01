@@ -1,11 +1,12 @@
 -- PulseTrader TimescaleDB schema.
--- Runs once on first container start (docker-entrypoint-initdb.d).
+-- Runs on first container start, and again on every `make up` so existing
+-- databases pick up additions. Every statement must be safe to repeat.
 -- Holds aggregated metrics + anomaly events emitted by the Flink jobs.
 
 CREATE EXTENSION IF NOT EXISTS timescaledb;
 
 -- ---------------------------------------------------------------------------
--- trade_metrics: windowed aggregates per symbol (written by the aggregator job)
+-- trade_metrics: windowed aggregates per symbol (written by the windowed-aggregator job)
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS trade_metrics (
     time        TIMESTAMPTZ   NOT NULL,
@@ -44,6 +45,10 @@ CREATE TABLE IF NOT EXISTS anomaly_events (
 
 SELECT create_hypertable('anomaly_events', 'time', if_not_exists => TRUE);
 
+-- One row per alert, so replays after a failure don't add copies.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_anomaly_events_alert
+    ON anomaly_events (symbol, alert_type, time DESC);
+
 CREATE INDEX IF NOT EXISTS idx_anomaly_events_symbol_time
     ON anomaly_events (symbol, time DESC);
 
@@ -71,10 +76,11 @@ WITH NO DATA;
 SELECT add_continuous_aggregate_policy('trade_metrics_5m',
     start_offset      => INTERVAL '1 hour',
     end_offset        => INTERVAL '1 minute',
-    schedule_interval => INTERVAL '1 minute');
+    schedule_interval => INTERVAL '1 minute',
+    if_not_exists     => TRUE);
 
 -- ---------------------------------------------------------------------------
 -- Retention: drop raw metric rows older than 7 days (dashboard is real-time;
 -- long-range views are served by the continuous aggregate).
 -- ---------------------------------------------------------------------------
-SELECT add_retention_policy('trade_metrics', INTERVAL '7 days');
+SELECT add_retention_policy('trade_metrics', INTERVAL '7 days', if_not_exists => TRUE);

@@ -2,7 +2,7 @@
 import pytest
 
 from pipeline import reference_aggregator as ra
-from pipeline.reference_aggregator import Aggregator
+from pipeline.reference_aggregator import Aggregator, is_valid
 
 T0 = 1_700_000_000_000  # a whole 5s boundary
 
@@ -126,3 +126,13 @@ def test_no_alerts_before_the_baseline_is_ready():
         add_second(agg, s)
     add_second(agg, 5, price=150.0)
     assert agg.flush(force=True)[1] == []
+
+
+@pytest.mark.parametrize("change", [
+    {"event_id": ""}, {"symbol": " "}, {"price": 0.0}, {"price": -1.0}, {"price": float("nan")},
+    {"price": float("inf")}, {"quantity": 0}, {"quantity": 2**31 - 1}, {"timestamp": 0}, {"timestamp": T0 + 60_000},
+])
+def test_implausible_trades_are_rejected(change):
+    trade = {"event_id": "a", "symbol": "AAPL", "price": 100.0, "quantity": 1, "timestamp": T0}
+    assert is_valid(trade, now_ms=T0)
+    assert not is_valid(trade | change, now_ms=T0)

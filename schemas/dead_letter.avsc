@@ -1,0 +1,22 @@
+{
+  "type": "record",
+  "name": "DeadLetter",
+  "namespace": "com.pulsetrader.avro",
+  "doc": "A raw-trades record the normalizer rejected, kept whole so it can be inspected and replayed.",
+  "fields": [
+    {
+      "name": "reason",
+      "type": {
+        "type": "enum",
+        "name": "RejectReason",
+        "symbols": ["UNDECODABLE", "MISSING_FIELD", "INVALID_PRICE", "INVALID_QUANTITY", "INVALID_TIMESTAMP"]
+      }
+    },
+    { "name": "detail",           "type": "string", "doc": "Human-readable explanation" },
+    { "name": "source_topic",     "type": "string" },
+    { "name": "source_partition", "type": "int" },
+    { "name": "source_offset",    "type": "long" },
+    { "name": "rejected_at",      "type": "long", "doc": "Processing time in epoch milliseconds" },
+    { "name": "payload",          "type": "bytes", "doc": "The original message value, byte for byte" }
+  ]
+}

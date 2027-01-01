@@ -18,7 +18,7 @@ TOPICS := raw-trades:8 processed-trades:8 anomaly-alerts:3 dead-letter-queue:1
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down reset topics ps logs simulate jobs api dashboard test lag health aggregate detector-eval
+.PHONY: help up down reset topics ps logs simulate jobs api dashboard test lag health aggregate detector-eval jobs-stop schema golden
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -28,7 +28,12 @@ up: ## Start infrastructure (Kafka, Schema Registry, TimescaleDB, Redis) and cre
 	$(COMPOSE) up -d
 	@echo "Waiting for Kafka to report healthy..."
 	@until [ "$$(docker inspect -f '{{.State.Health.Status}}' pulsetrader-kafka 2>/dev/null)" = "healthy" ]; do sleep 2; printf "."; done; echo " ok"
-	@$(MAKE) --no-print-directory topics
+	@$(MAKE) --no-print-directory topics schema
+
+schema: ## Apply the database schema (idempotent)
+	@until [ "$$(docker inspect -f '{{.State.Health.Status}}' pulsetrader-timescaledb 2>/dev/null)" = "healthy" ]; do sleep 1; done
+	@docker exec -i -e PGOPTIONS="-c client_min_messages=warning" pulsetrader-timescaledb \
+		psql -q -v ON_ERROR_STOP=1 -U pulsetrader -d pulsetrader < infra/timescaledb/init.sql >/dev/null && echo "schema ready"
 
 topics: ## Create Kafka topics (idempotent)
 	@for t in $(TOPICS); do \
@@ -54,12 +59,19 @@ simulate: ## Start the market simulator (10K events/sec)
 	$(COMPOSE_ALL) up -d --build simulator
 	$(COMPOSE_ALL) logs -f simulator
 
-aggregate: ## Start the aggregator (raw-trades -> TimescaleDB metrics + anomalies)
+aggregate: ## Start the Python reference aggregator (an alternative to the Flink jobs)
 	$(COMPOSE_ALL) up -d --build aggregator
 	$(COMPOSE_ALL) logs -f aggregator
 
-jobs: ## Build + submit the Flink jobs
-	@echo "Flink jobs land in a later milestone (make help will reflect it once wired)."
+jobs: ## Build and deploy the three Flink jobs, or upgrade them in place
+	$(COMPOSE_ALL) build jobmanager flink-jobs
+	$(COMPOSE_ALL) up -d jobmanager taskmanager
+	@$(COMPOSE_ALL) stop aggregator   # the Python version does the same work
+	$(COMPOSE_ALL) run --rm flink-jobs
+	@echo "Flink UI: http://localhost:18082"
+
+jobs-stop: ## Stop the Flink jobs, saving their state
+	$(COMPOSE_ALL) run --rm flink-jobs stop
 
 api: ## Start the FastAPI + WebSocket server
 	$(COMPOSE_ALL) up -d --build api
@@ -68,9 +80,13 @@ api: ## Start the FastAPI + WebSocket server
 dashboard: ## Start the React dev server
 	cd dashboard && npm install && npm run dev
 
-test: ## Run the Python and dashboard test suites
+test: ## Run the Python, Java and dashboard test suites
 	$(UV_RUN) pytest tests -q
+	docker build -q -f flink_jobs/Dockerfile --target test . >/dev/null && echo "Java tests passed"
 	cd dashboard && npm install --silent && npm test
+
+golden: ## Regenerate the test data shared by the Python and Java detectors
+	$(UV_RUN) python -m pipeline.export_golden
 
 detector-eval: ## Measure detector recall and false alerts against injected anomalies
 	$(UV_RUN) python -m pipeline.evaluate_detector

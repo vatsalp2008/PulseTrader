@@ -141,7 +141,9 @@ def _build_producer(stats: DeliveryStats) -> SerializingProducer:
             "linger.ms": 20,
             "batch.num.messages": 10000,
             "compression.type": "lz4",
-            "acks": "1",
+            # Keeps each symbol's trades in order and free of duplicates when sends
+            # are retried, e.g. across a broker restart.
+            "enable.idempotence": True,
             "queue.buffering.max.messages": 1_000_000,
             "on_delivery": stats.callback,
         }

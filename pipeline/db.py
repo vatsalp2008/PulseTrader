@@ -68,6 +68,7 @@ class TimescaleWriter:
                 INSERT INTO anomaly_events
                     (time, symbol, alert_type, severity, z_score, observed, baseline, description)
                 VALUES %s
+                ON CONFLICT (symbol, alert_type, time) DO NOTHING
                 """,
                 rows,
             )

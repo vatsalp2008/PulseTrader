@@ -6,11 +6,11 @@
 #   kafka            - single-node broker in KRaft mode (no Zookeeper)
 #   schema-registry  - Confluent Schema Registry (Avro contracts)
 #   timescaledb      - PostgreSQL + TimescaleDB for time-series metrics
-#   redis            - z-score baselines + anomaly suppression state
+#   redis            - not used yet (the detector keeps its state in Flink)
 #   kafka-ui         - lightweight broker/topic inspector (dev convenience)
 #
-# The simulator, aggregator and api run under the "apps" profile.
-# Added in later milestones: flink jobmanager/taskmanager, prometheus, grafana.
+# The simulator, Flink cluster, api and Python aggregator run under the "apps"
+# profile. Added in a later milestone: prometheus, grafana.
 
 name: pulsetrader
 
@@ -47,6 +47,10 @@ services:
       KAFKA_LOG_RETENTION_MS: 3600000          # 1 hour
       KAFKA_LOG_RETENTION_BYTES: 268435456     # 256 MB per partition
       KAFKA_LOG_SEGMENT_BYTES: 134217728       # 128 MB
+      # The Flink jobs use a new transaction id per checkpoint. Forget them after
+      # two days instead of seven. Must exceed the state age limit in
+      # flink_jobs/deploy.sh.
+      KAFKA_TRANSACTIONAL_ID_EXPIRATION_MS: 172800000
     volumes:
       - kafka-data:/var/lib/kafka/data
     healthcheck:
@@ -170,6 +174,82 @@ services:
       TIMESCALE_PASSWORD: "pulsetrader"
     restart: unless-stopped
 
+  jobmanager:
+    build: &flink-build
+      context: ..
+      dockerfile: flink_jobs/Dockerfile
+      target: cluster
+    image: pulsetrader-flink
+    container_name: pulsetrader-jobmanager
+    profiles: ["apps"]
+    command: jobmanager
+    ports:
+      # Flink UI. Local only: anyone who can reach it can submit code to run.
+      - "127.0.0.1:18082:8081"
+    environment: &flink-env
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        jobmanager.memory.process.size: 1g
+        taskmanager.memory.process.size: 2g
+        taskmanager.numberOfTaskSlots: 6
+        restart-strategy.type: exponential-delay
+        restart-strategy.exponential-delay.initial-backoff: 1 s
+        restart-strategy.exponential-delay.max-backoff: 30 s
+    volumes:
+      - flink-state:/flink-state
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/overview"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  taskmanager:
+    build: *flink-build
+    image: pulsetrader-flink
+    container_name: pulsetrader-taskmanager
+    profiles: ["apps"]
+    command: taskmanager
+    depends_on:
+      jobmanager:
+        condition: service_healthy
+        # A worker takes about a minute to notice that its job manager was replaced.
+        restart: true
+    environment: *flink-env
+    volumes:
+      - flink-state:/flink-state
+    restart: unless-stopped
+
+  # One-shot: deploys the jobs to the cluster, then exits (`make jobs`).
+  flink-jobs:
+    build:
+      context: ..
+      dockerfile: flink_jobs/Dockerfile
+      target: jobs
+    image: pulsetrader-flink-jobs
+    profiles: ["apps"]
+    depends_on:
+      jobmanager:
+        condition: service_healthy
+      taskmanager:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
+      SCHEMA_REGISTRY_URL: "http://schema-registry:8081"
+      TIMESCALE_HOST: "timescaledb"
+      TIMESCALE_PORT: "5432"
+      TIMESCALE_SCHEMA: "${TIMESCALE_SCHEMA:-public}"
+    volumes:
+      - flink-state:/flink-state
+    restart: "no"
+
   api:
     build:
       context: ..
@@ -198,3 +278,4 @@ services:
 volumes:
   kafka-data:
   timescaledb-data:
+  flink-state:
