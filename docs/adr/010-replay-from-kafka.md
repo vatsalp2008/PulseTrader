@@ -19,7 +19,7 @@ The dashboard can go back to a past minute and play it again at 1×, 2× or 5×.
 
 ## Consequences
 
-- **A replay gives the results that were stored at the time.** In two checks at 5×, covering 439 seconds of trading, all 4,208 windows and all 7 alerts were the same as the stored ones, apart from the last decimal.
+- **A replay gives the results that were stored at the time.** In two checks at 5×, covering 439 seconds of trading, all 4,208 windows matched the stored ones to the last decimal or one off it, and the same 7 alerts were raised. One alert's score differed by 0.03, because the live detector had been restarted shortly before and had less history than the replay.
 - **Live prices are hardly affected.** In alternating 9-second stretches with and without a 5× replay, 99.7% of 720,000 live prices were sent within 25 ms either way, and all within 50 ms. That needs spare processor time: with the laptop overloaded by other programs, 83% made 50 ms without a replay and 70% with one.
 - **Only recent trades can be replayed.** How far back depends on the trading rate, because Kafka's limit here is 256 MB for each partition. If the trades are deleted during a replay, it stops and says so.
 - **A trade more than 2 s late is left out,** as it is by the Flink detector.
