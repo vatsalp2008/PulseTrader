@@ -44,7 +44,7 @@ PulseTrader ingests simulated market trade events, processes them in real time w
 - **Avro + Schema Registry from day one** — enforced producer/consumer contracts, backward-compatible schema evolution, compact binary encoding.
 - **TimescaleDB over a generic TSDB** — SQL + hypertables + continuous aggregates for fast dashboard range queries and anomaly-correlation joins.
 
-The [architecture decision records](docs/adr/README.md) explain these and six more, with measurements, what each one cost, and what went wrong on the way.
+The [architecture decision records](docs/adr/README.md) explain these and seven more, with measurements, what each one cost, and what went wrong on the way.
 
 ---
 
@@ -80,7 +80,7 @@ make dashboard  # start the dashboard, then open http://localhost:15173
 
 `simulate` and `api` run in the background and then follow their logs; Ctrl-C stops following, not the service.
 
-Run `make jobs` again after changing job code (it upgrades in place from a savepoint) or after `make down` (it resumes from the last checkpoint). The Flink UI is at http://localhost:18082. `make aggregate` runs a lighter Python version of the same processing, without Flink.
+Run `make jobs` again after changing job code (it upgrades in place from a savepoint) or after `make down` (it resumes from the last checkpoint). If Docker itself crashed and the jobs can't resume, use `make jobs-fresh`. The Flink UI is at http://localhost:18082. `make aggregate` runs a lighter Python version of the same processing, without Flink.
 
 `make bad-messages` sends a few malformed trades, which then show up under "Rejected" on the dashboard. `make chaos` kills the Flink worker under load and then accounts for every trade. `make help` lists every command. `make down` stops everything; `make reset` wipes data and restarts clean. `make test` runs all tests.
 
@@ -93,7 +93,7 @@ pulsetrader/
 ├── simulator/      Python market simulator (GBM prices, lognormal volume, anomaly injection)
 ├── flink_jobs/     Java 17 Flink jobs: normalizer, windowed aggregator, anomaly detector
 ├── pipeline/       Python reference aggregator, anomaly detector and backtest
-├── api/            FastAPI + WebSocket server: TimescaleDB queries and the pipeline health report
+├── api/            FastAPI + WebSocket server: live prices, TimescaleDB queries, replays and the health report
 ├── dashboard/      React 19 + TypeScript dashboard (Recharts, D3, Zustand, Tailwind)
 ├── schemas/        Avro schemas for every Kafka topic
 ├── infra/          docker-compose, TimescaleDB init, Prometheus + Grafana config
@@ -139,6 +139,12 @@ On 348 simulated minutes at 10,000 trades/sec:
 
 The detector exists twice: in Python (`pipeline/detector.py`, quick to experiment with) and in Java (`flink_jobs/`, the production path). Both test suites check the same 4,800 recorded windows and must raise the same 72 alerts.
 
+### Replay
+
+**Replay…** on the dashboard goes back to a past minute and plays it again at 1×, 2× or 5×. The list marks the minutes that had alerts. Kafka still holds the last 15 to 25 minutes of trades, and a replay reads them again and works out every price, window and alert afresh, with the same code as the Python aggregator. The page says that it is not live, and returns to live when the replay reaches the present.
+
+In two checks at 5×, all 4,208 replayed windows and all 7 alerts matched the stored ones, and live prices stayed under 50 ms meanwhile. [How it works](docs/adr/010-replay-from-kafka.md)
+
 ### Pipeline health
 
 The dashboard's health panel (`/ws/health`, every 5s) shows each stage's status, throughput and consumer lag, the delay until prices and results reach the dashboard, and what was rejected and why.
@@ -173,6 +179,7 @@ The panels are the same code as the live dashboard; only the data source differs
 - **Bad messages don't stop the pipeline.** Anything that can't be decoded or fails validation goes to `dead-letter-queue` with a reason, its source offset and the original bytes. An unreachable Schema Registry does stop the job, since the message may be fine, and Flink retries.
 - **Detector memory lives in Flink state, not Redis.** It is checkpointed together with the Kafka offsets, so after a crash it matches the trades being replayed.
 - **Recovery.** If the worker dies, the jobs resume by themselves once it is back. If the job manager dies, run `make jobs`: this single-node setup has no standby, so the new one doesn't know about the jobs until they are redeployed from their checkpoints. Either way, results resume about 15s after the jobs do and then catch up.
+- **What it doesn't survive.** Kafka confirms a trade before it is on disk, and relies on other brokers for copies. With only one broker, a crash of the whole machine can lose the last seconds of trades. When Docker's virtual machine died here, Kafka lost about 14 seconds: the saved positions then pointed past the end of its topics, and a forgotten transaction held back everything after it. `make jobs-fresh` repairs both and starts from the newest trade. A real deployment would run three brokers.
 - **Prices and results travel at different speeds.** The last price goes to the dashboard as soon as a trade is validated. Per-second results wait for their transaction to commit, and are corrected if trades arrive up to 2s late. [Why](docs/adr/009-show-prices-early.md)
 
 ---

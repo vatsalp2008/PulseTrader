@@ -25,6 +25,8 @@ API = "localhost:18000"
 OUTPUT = Path(__file__).parent.parent / "dashboard/src/demo/public/recording.json"
 SECONDS_BEFORE = 40
 SECONDS_AFTER = 75
+# The API sends prices up to 100 times a second. This is plenty to look live.
+PRICE_GAP_SECONDS = 0.2
 # Metrics are stored as rows in this order, which is a third of the size.
 COLUMNS = ["time", "symbol", "window_size", "vwap", "trade_count", "volume", "buy_ratio", "avg_price"]
 
@@ -43,12 +45,17 @@ async def record(scenario: Callable[[Callable[[str], None]], chaos.Result]) -> d
     steps: list[tuple[float, str]] = []
 
     async def listen(channel: str) -> None:
+        kept = 0.0
         async with websockets.connect(f"ws://{API}/ws/{channel}", max_size=None) as socket:
             async for text in socket:
+                now = time.time()
+                if channel == "prices" and now - kept < PRICE_GAP_SECONDS:
+                    continue
+                kept = now
                 data = json.loads(text)
-                received.append((time.time(), {channel: rows(data) if channel == "metrics" else data}))
+                received.append((now, {channel: rows(data) if channel == "metrics" else data}))
 
-    listeners = [asyncio.create_task(listen(c)) for c in ("metrics", "anomalies", "health")]
+    listeners = [asyncio.create_task(listen(c)) for c in ("prices", "metrics", "anomalies", "health")]
     await asyncio.sleep(2)
 
     # Read after the sockets open, so nothing falls between the two.
