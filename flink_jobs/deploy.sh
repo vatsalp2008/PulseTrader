@@ -5,8 +5,13 @@
 #                    build from it. A job that isn't running resumes from its
 #                    newest savepoint or checkpoint.
 #   deploy.sh stop   stop every job with a savepoint.
+#   deploy.sh cancel stop every job without saving.
+#   deploy.sh fresh  start each job from the newest trade, ignoring saved state.
+#                    For when Kafka has lost data: the saved state then points past
+#                    the end of its topics, and at transactions it has forgotten.
 set -euo pipefail
 
+MODE="${1:-upgrade}"
 JOBMANAGER="${JOBMANAGER:-jobmanager:8081}"
 STATE=/flink-state
 JAR=/opt/pulsetrader/jobs.jar
@@ -47,8 +52,8 @@ newest_state() { # name -> directory of its newest recent savepoint or checkpoin
 }
 
 start_job() { # name class
-  local from resume=()
-  from=$(newest_state "$1")
+  local from="" resume=() start_from=committed
+  if [[ "$MODE" == fresh ]]; then start_from=latest; else from=$(newest_state "$1"); fi
   if [[ -n "$from" ]]; then
     echo "$1: starting from ${from#"$STATE"/}"
     resume=(-s "file://$from")
@@ -58,7 +63,7 @@ start_job() { # name class
   # A new transaction prefix per deployment: with a reused one, a fresh start would
   # first have to check every transaction id used before. State from the previous
   # deployment remembers its own prefix, so its leftovers are still cleaned up.
-  TRANSACTION_PREFIX="$(date +%s)" flink run -d -m "$JOBMANAGER" -p "$PARALLELISM" \
+  TRANSACTION_PREFIX="$(date +%s)" START_FROM="$start_from" flink run -d -m "$JOBMANAGER" -p "$PARALLELISM" \
     -Dexecution.checkpointing.dir="file://$STATE/checkpoints/$1" \
     "${resume[@]}" -c "$2" "$JAR" >/tmp/run.log 2>&1 || { cat /tmp/run.log; exit 1; }
 }
@@ -78,8 +83,13 @@ wait_running() { # name
 for job in "${JOBS[@]}"; do
   read -r name class <<<"$job"
   id=$(job_id "$name")
-  [[ -n "$id" ]] && stop_job "$name" "$id"
-  [[ "${1:-}" == stop ]] && continue
+  if [[ -n "$id" && "$MODE" =~ ^(cancel|fresh)$ ]]; then
+    echo "$name: cancelling"
+    flink cancel -m "$JOBMANAGER" "$id" >/dev/null 2>&1
+  elif [[ -n "$id" ]]; then
+    stop_job "$name" "$id"
+  fi
+  [[ "$MODE" =~ ^(stop|cancel)$ ]] && continue
   start_job "$name" "$class"
   wait_running "$name"
 done

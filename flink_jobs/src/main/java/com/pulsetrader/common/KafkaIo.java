@@ -49,8 +49,14 @@ public final class KafkaIo {
 
     private KafkaIo() {}
 
-    /** Resumes from the group's committed offsets, or the start of the topic the first time. */
+    /**
+     * Resumes from the group's committed offsets, or the start of the topic the first time.
+     * Ignored when the job starts from saved state, which has its own offsets.
+     */
     public static OffsetsInitializer resume() {
+        if (Env.get("START_FROM", "committed").equals("latest")) {      // deploy.sh fresh
+            return OffsetsInitializer.latest();
+        }
         return OffsetsInitializer.committedOffsets(OffsetResetStrategy.EARLIEST);
     }
 

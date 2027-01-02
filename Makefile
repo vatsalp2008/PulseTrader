@@ -23,7 +23,7 @@ ANSWER_KEY := injected-anomalies
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down reset topics ps logs simulate jobs api dashboard test test-python test-java test-alerts test-dashboard lag health aggregate backtest detector-eval jobs-stop schema golden bad-messages chaos bench-queries demo demo-record
+.PHONY: help up down reset topics ps logs simulate jobs api dashboard test test-python test-java test-alerts test-dashboard lag health aggregate backtest detector-eval jobs-fresh jobs-stop schema golden bad-messages chaos bench-queries demo demo-record
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -74,8 +74,15 @@ jobs: ## Build and deploy the three Flink jobs, or upgrade them in place
 	$(COMPOSE_ALL) build jobmanager flink-jobs
 	$(COMPOSE_ALL) up -d jobmanager taskmanager
 	@$(COMPOSE_ALL) stop aggregator   # the Python version does the same work
-	$(COMPOSE_ALL) run --rm flink-jobs
+	$(COMPOSE_ALL) run --rm flink-jobs $(MODE)
 	@echo "Flink UI: http://localhost:18082"
+
+jobs-fresh: ## Start the Flink jobs from the newest trade, if they can't resume because Kafka lost data
+	$(COMPOSE_ALL) build flink-jobs
+	$(COMPOSE_ALL) up -d jobmanager taskmanager
+	$(COMPOSE_ALL) run --rm flink-jobs cancel
+	docker exec -i pulsetrader-kafka bash -s $(TOPICS) < infra/end-open-transactions.sh
+	$(MAKE) jobs MODE=fresh
 
 jobs-stop: ## Stop the Flink jobs, saving their state
 	$(COMPOSE_ALL) run --rm flink-jobs stop

@@ -146,4 +146,4 @@ async def _play(ws: WebSocket, conn, start: datetime, speed: int) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
         if worker.returncode is None:
             worker.kill()
-            await worker.wait()
+        await worker.communicate()      # reads to the end, which closes the pipe

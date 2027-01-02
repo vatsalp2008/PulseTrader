@@ -30,5 +30,6 @@ What it took to get there:
 - **Checkpoints must outlive the cluster.** By default Flink deletes a job's checkpoints when the job is cancelled or its cluster shuts down. After losing the whole cluster, our jobs fell back to an older savepoint and processed about 19 seconds of trades twice. Checkpoints are now retained, and `make jobs` always resumes from the newest one.
 - **Recovery has a time limit.** Kafka forgets idle transaction ids, and a job can't resume from state that mentions a forgotten one. Ids are kept for 48 hours, and state older than 24 hours is never used.
 - **Transactions add delay.** Trades wait for the next checkpoint, up to a second.
+- **It depends on Kafka keeping what it confirmed.** Kafka confirms writes before they reach the disk, and counts on other brokers having copies. This setup has one broker. When Docker's virtual machine crashed, Kafka lost its last 14 seconds or so, including its record of an open transaction. Flink's checkpoint then asked for a transaction Kafka didn't know, and the one left open in the topic held back every later trade. `make jobs-fresh` ends such transactions and starts from the newest trade. Three brokers, with each write confirmed by two, would prevent the loss.
 
 "Exactly once" describes the results, not the work: after a failure trades are processed again, but only one outcome becomes visible.
