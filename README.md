@@ -58,7 +58,7 @@ Everything ran on one laptop in Docker: one Kafka broker, one Flink worker.
 | Spare capacity | — | ~74,000 trades/s while clearing a backlog of 1.6 million trades |
 | Trades lost or duplicated when a worker is killed | 0 | 0 of 410,000 (`make chaos`) |
 | Live price delay, p99 | < 50 ms | 36 ms from a trade entering Kafka until the API sends its price, 39 ms until it is on screen. [How](docs/adr/009-show-prices-early.md) |
-| Per-second results delay, p99 | — | 1.5 s from the end of a 1s window (was 4.2 s). These wait for a Kafka transaction to commit |
+| Per-second results delay, p99 | — | 1 to 2 s from the end of a 1s window; it differs each time the jobs start (was 4.2 s). These wait for a Kafka transaction to commit |
 | 24-hour chart query, p95 | < 100 ms | 2 ms from the continuous aggregate, 27 ms from a plain table (`make bench-queries`) |
 | 1-hour chart query, p95 | — | 4 ms from the stored windows, 3.5 s adding up the 36 million trades on request |
 | Repeat alerts removed | ~80% | 85%, leaving one alert for each anomaly. 60% for anomalies up to 5 s, which have little to repeat. [Why](docs/adr/006-alert-suppression.md) |
@@ -117,6 +117,7 @@ This repo is built milestone by milestone; each milestone is independently runna
 - [x] **M5** — Flink jobs (normalize / aggregate / detect) *(verified: killing the worker, deleting the whole Flink cluster and replacing its job manager mid-stream lost and duplicated 0 of 1,340,500 trades; stored windows matched a recount of the raw trades; all 84 malformed messages reached the dead-letter queue)*
 - [x] **M6** — Full dashboard: volume heatmap, pipeline health, dead-letter details, measured suppression *(verified: with a worker down for 45s, the panel showed every stage as stalled and open dashboards then caught up with no missing windows)*
 - [x] **M7** — Prometheus + Grafana, measured performance, decision records, repeatable failure test *(verified: stopping the jobs fired the right alerts and they cleared after recovery; the failure test's own control run found the 5,009 duplicates that transactions hide)*
+- [x] **After M7** — Live prices ahead of the results, backtesting, replay from Kafka, every test suite on GitHub *(verified: live prices within 50 ms at p99; the backtest raised all 54 alerts the live detector had raised in 48 minutes; replayed windows matched the stored ones)*
 
 ### Anomaly detection
 

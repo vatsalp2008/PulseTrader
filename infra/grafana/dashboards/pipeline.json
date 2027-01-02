@@ -92,7 +92,7 @@
     {
       "id": 2,
       "type": "stat",
-      "title": "Typical results delay",
+      "title": "Results delay",
       "gridPos": {
         "x": 4,
         "y": 0,

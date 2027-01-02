@@ -27,6 +27,8 @@ Measured while running normally at 10,000 trades a second:
 | Result: window ends → API sends it (5 minutes) | 1.3 s | 1.5 s | 1.5 s |
 | The same before this change | 3.6 s | 4.2 s | 4.2 s |
 
+The delay of results differs each time the jobs start: later runs measured between about 1 and 1.9 s at the 99th percentile. Prices stayed between 24 and 36 ms on a quiet machine.
+
 The health panel and Grafana show both delays. In the development build (`make dashboard`) the page itself is slower, and the 99th percentile on screen was about 70 ms.
 
 - **The price on screen can be ahead of the chart** by a second or two.
