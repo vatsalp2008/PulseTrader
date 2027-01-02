@@ -21,7 +21,7 @@ TOPICS := raw-trades:8 processed-trades:8 anomaly-alerts:3 dead-letter-queue:1
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down reset topics ps logs simulate jobs api dashboard test lag health aggregate detector-eval jobs-stop schema golden bad-messages chaos bench-queries demo demo-record
+.PHONY: help up down reset topics ps logs simulate jobs api dashboard test test-python test-java test-alerts test-dashboard lag health aggregate detector-eval jobs-stop schema golden bad-messages chaos bench-queries demo demo-record
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -89,10 +89,18 @@ demo: ## Show the recorded demo (needs nothing else running)
 demo-record: ## Record a new demo during a failure test (about 4 minutes, after an hour of running)
 	$(UV_RUN) python -m demo.record
 
-test: ## Run the Python, Java and dashboard test suites
+test: test-python test-java test-alerts test-dashboard ## Run every test suite (add -j4 to run them side by side)
+
+test-python:
 	$(UV_RUN) pytest tests -q
+
+test-java:
 	docker build -q -f flink_jobs/Dockerfile --target test . >/dev/null && echo "Java tests passed"
+
+test-alerts:
 	docker run --rm --entrypoint promtool -v "$(CURDIR)/infra/prometheus:/rules:ro" -w /rules $(PROMETHEUS) test rules alerts_test.yml
+
+test-dashboard:
 	cd dashboard && npm install --silent && npm test
 
 bad-messages: ## Send a few malformed trades, to see them reach the dead-letter queue

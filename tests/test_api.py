@@ -2,8 +2,9 @@
 
 Temporary tables shadow the real ones for this connection only, so these tests
 never read or write pipeline data. Skipped when the database isn't running
-(`make up` starts it).
+(`make up` starts it), except on GitHub, where that is a failure.
 """
+import os
 from datetime import datetime, timedelta, timezone
 
 import asyncpg
@@ -24,6 +25,8 @@ async def conn():
             database="pulsetrader", timeout=3,
         )
     except (OSError, asyncpg.PostgresError, TimeoutError):
+        if os.getenv("CI"):
+            raise
         pytest.skip("TimescaleDB is not running")
     for table in ("trade_metrics", "anomaly_events"):
         await conn.execute(f"CREATE TEMP TABLE {table} (LIKE public.{table})")

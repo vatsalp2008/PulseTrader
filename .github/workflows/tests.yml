@@ -1,0 +1,83 @@
+# The same checks as `make test`, on every push to main and every pull request.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      timescaledb:
+        image: timescale/timescaledb:2.15.0-pg16
+        env:
+          POSTGRES_USER: pulsetrader
+          POSTGRES_PASSWORD: pulsetrader
+          POSTGRES_DB: pulsetrader
+        ports: ["15432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h localhost -U pulsetrader -d pulsetrader"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/requirements.txt"
+      - name: Create the tables
+        run: psql -q -v ON_ERROR_STOP=1 -h localhost -p 15432 -U pulsetrader -d pulsetrader -f infra/timescaledb/init.sql
+        env:
+          PGPASSWORD: pulsetrader
+      - run: make test-python
+
+  java:
+    name: Java
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+          cache-dependency-path: flink_jobs/pom.xml
+      - run: mvn -B -ntp -f flink_jobs/pom.xml test
+
+  alert-rules:
+    name: Alert rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: make test-alerts
+
+  dashboard:
+    name: Dashboard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build    # also checks types

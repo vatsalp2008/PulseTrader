@@ -1,5 +1,7 @@
 # PulseTrader
 
+[![Tests](https://github.com/vatsalp2008/PulseTrader/actions/workflows/tests.yml/badge.svg)](https://github.com/vatsalp2008/PulseTrader/actions/workflows/tests.yml)
+
 **Real-time financial market streaming pipeline with live risk metrics and anomaly detection.**
 
 PulseTrader ingests simulated market trade events, processes them in real time with Apache Flink (windowed VWAP / volume / z-score aggregation + statistical anomaly detection), persists metrics to TimescaleDB, and streams live updates to a React dashboard over WebSocket. It mirrors the streaming-risk architecture used at trading and fintech firms — without a live brokerage API.
@@ -106,7 +108,7 @@ pulsetrader/
 
 This repo is built milestone by milestone; each milestone is independently runnable.
 
-- [x] **M1** — Infra foundation: docker-compose (Kafka KRaft, Schema Registry, TimescaleDB, Redis), Makefile, schema bootstrap *(verified: all healthy, 4 topics, hypertables + continuous aggregate)*
+- [x] **M1** — Infra foundation: docker-compose (Kafka KRaft, Schema Registry, TimescaleDB), Makefile, schema bootstrap *(verified: all healthy, 4 topics, hypertables + continuous aggregate)*
 - [x] **M2** — Market simulator → `raw-trades` *(verified: ~9.5K events/sec single-process, 0 errors, Avro auto-registered)*
 - [x] **M3** — Reference aggregator → TimescaleDB *(verified: 1s and 5s metrics, all 3 anomaly types, one row per window across restarts)*
 - [x] **M4** — FastAPI + WebSocket + minimal dashboard *(verified: simulator to browser, live updates resume by themselves after an API or aggregator restart with no duplicate or missing windows)*
@@ -176,7 +178,6 @@ The panels are the same code as the live dashboard; only the data source differs
 | Schema registry | Confluent Schema Registry (Avro) |
 | Stream processor | Apache Flink 1.20 LTS (Java 17) |
 | Time-series DB | TimescaleDB (PostgreSQL 16) |
-| Cache | Redis 7 (running, but unused: [why](docs/adr/008-detector-state-in-flink.md)) |
 | Simulator | Python 3.12 + NumPy |
 | API | FastAPI + WebSocket (asyncio) |
 | Frontend | React 19 + TypeScript, Recharts, D3, Zustand, Tailwind |

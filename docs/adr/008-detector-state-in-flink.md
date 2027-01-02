@@ -18,4 +18,4 @@ Keep baselines and suppression timers in Flink's keyed state. Flink saves them i
 - No network call per lookup, and one less service that can fail.
 - The state is tiny: about 45 KB per checkpoint for all eight symbols.
 - Other services can't read the baselines. Nothing needs to today, and each alert carries the baseline it was compared with.
-- Redis still starts with `make up`, but nothing uses it.
+- Redis was removed from the project, since nothing else used it.

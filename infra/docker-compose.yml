@@ -5,7 +5,6 @@
 #   kafka            - single-node broker in KRaft mode (no Zookeeper)
 #   schema-registry  - Confluent Schema Registry (Avro contracts)
 #   timescaledb      - PostgreSQL + TimescaleDB for time-series metrics
-#   redis            - not used yet (the detector keeps its state in Flink)
 #   kafka-ui         - lightweight broker/topic inspector (dev convenience)
 #   prometheus       - metrics and alert rules
 #   grafana          - a dashboard over them
@@ -103,18 +102,6 @@ services:
       retries: 10
       start_period: 15s
 
-  redis:
-    image: redis:7-alpine
-    container_name: pulsetrader-redis
-    ports:
-      - "16379:6379"   # 16379 on host to avoid colliding with a native Redis
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-
   kafka-ui:
     image: provectuslabs/kafka-ui:v0.7.2
     container_name: pulsetrader-kafka-ui
@@ -179,7 +166,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
       SCHEMA_REGISTRY_URL: "http://schema-registry:8081"
       RAW_TRADES_TOPIC: "raw-trades"
-      EVENTS_PER_SECOND: "10000"
+      EVENTS_PER_SECOND: "${SIM_EVENTS_PER_SECOND:-10000}"
       ANOMALY_MEAN_INTERVAL_SECONDS: "${SIM_ANOMALY_INTERVAL:-45}"
       # SEED: "42"   # uncomment for a deterministic run
     restart: unless-stopped

@@ -1,0 +1,50 @@
+# Runs the whole pipeline and kills the Flink worker under load (`make chaos`).
+# Started by hand, because it takes much longer than the other tests.
+name: Failure test
+
+on:
+  workflow_dispatch:
+    inputs:
+      trades_per_second:
+        description: Trades per second
+        default: "10000"
+
+permissions:
+  contents: read
+
+jobs:
+  failure-test:
+    name: Kill the Flink worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SIM_EVENTS_PER_SECOND: ${{ inputs.trades_per_second }}
+      COMPOSE: docker compose -f infra/docker-compose.yml --profile apps
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Start the pipeline
+        run: |
+          make up
+          $COMPOSE up -d --build simulator
+          make jobs
+      - name: Wait for a minute of steady results
+        run: |
+          for _ in $(seq 60); do
+            n=$(docker exec pulsetrader-timescaledb psql -U pulsetrader -d pulsetrader -Atc \
+              "SELECT count(DISTINCT time) FROM trade_metrics WHERE window_size = '1s' AND time > now() - INTERVAL '70 seconds'")
+            echo "$n of the last 70 seconds have results"
+            if [ "$n" -ge 60 ]; then exit 0; fi
+            sleep 5
+          done
+          exit 1
+      - run: make chaos
+      - name: Show what happened
+        if: always()
+        run: |
+          $COMPOSE ps
+          $COMPOSE logs --tail=5 simulator
+          docker stats --no-stream
+      - name: Logs
+        if: failure()
+        run: $COMPOSE logs --tail=200 jobmanager taskmanager kafka
