@@ -1,12 +1,13 @@
 """Windowed metrics and anomaly detection: trades in, database rows out. No I/O.
 
 The Flink jobs (flink_jobs/) are the production version of this. It runs here in
-reference_aggregator.py, which can replace them, and in api/replay.py.
+reference_aggregator.py, which can replace them, and in api/replay_worker.py.
 """
 from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -78,7 +79,7 @@ class SymbolState:
     rollups: dict[tuple[str, int], WindowAcc] = field(default_factory=dict)   # open 5s and 1m windows
     max_event_ms: int = 0
     closed_until_ms: int = 0       # every 1s window ending at or before this is final
-    last_seen: float = 0.0         # monotonic clock, for idle symbols
+    last_seen: float = 0.0         # by the aggregator's clock, for idle symbols
     detector: DetectorState = field(default_factory=DetectorState)
 
 
@@ -89,10 +90,19 @@ class Aggregator:
     A shared clock would close slower symbols' windows too early.
     """
 
-    def __init__(self, detector: Detector | None = None) -> None:
+    def __init__(
+        self, detector: Detector | None = None, clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """`clock` is in seconds. A replay passes its own, which runs at the replay's speed."""
         self.detector = detector or Detector()
+        self._clock = clock
         self._states: dict[str, SymbolState] = {}
         self.late_dropped = 0
+
+    def prepare(self, symbol: str, start: int, count: int, sum_qty: int, sum_price: float) -> None:
+        """Show the detector a 1s window from before the first trade, so it knows what is normal."""
+        state = self._states.setdefault(symbol, SymbolState(last_seen=self._clock()))
+        self.detector.inspect(symbol, start, count, sum_qty, sum_price, state.detector)
 
     def process(self, trade: dict) -> None:
         self.add(
@@ -104,7 +114,7 @@ class Aggregator:
         st = self._states.get(symbol)
         if st is None:
             st = self._states[symbol] = SymbolState()
-        st.last_seen = time.monotonic()
+        st.last_seen = self._clock()
 
         start = ts - ts % WINDOW_MS
         if start < st.closed_until_ms:
@@ -121,7 +131,7 @@ class Aggregator:
         """Close finished windows. Returns (metric rows, anomaly rows)."""
         metrics: list[tuple] = []
         alerts: list[tuple] = []
-        now = time.monotonic()
+        now = self._clock()
         for symbol, st in self._states.items():
             quiet = now - st.last_seen
             if force:

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { amount, count, duration, milliseconds, time } from '../format'
+import { useKafkaReplay } from '../replay/kafkaReplay'
 import { useMarket } from '../store/marketStore'
 import type { Pipeline, Rejected, Stage, StageState } from '../types'
 import { Card } from './Card'
@@ -23,11 +24,12 @@ const REASONS: Record<string, string> = {
 }
 
 export function PipelineHealth() {
+  const title = useKafkaReplay((s) => (s.at === null ? 'Pipeline health' : 'Pipeline health now')) // never replayed
   const health = useMarket((s) => s.health)
   const pipeline = health?.pipeline
   if (!pipeline) {
     return (
-      <Card title="Pipeline health">
+      <Card title={title}>
         <p className="px-4 py-8 text-center text-sm text-ink-2">Waiting for the first report…</p>
       </Card>
     )
@@ -38,7 +40,7 @@ export function PipelineHealth() {
   const priceDelay = health.status === 'ok' ? pipeline.price_delay : null
   const age = health.data_age_seconds
   return (
-    <Card title="Pipeline health" aside={<Overall stages={pipeline.stages} />}>
+    <Card title={title} aside={<Overall stages={pipeline.stages} />}>
       <dl className="grid grid-cols-2 gap-3 border-t border-line px-4 py-3">
         <Stat label="Trades in" value={perSecond(pipeline.ingest_per_second)} />
         <Stat label="Rejected" value={rejected ? count(rejected.past_hour) : '–'} note="in the past hour" />

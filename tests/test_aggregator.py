@@ -93,12 +93,12 @@ def test_symbol_running_ahead_does_not_close_another_symbols_windows():
     assert agg.late_dropped == 0
 
 
-def test_silent_symbol_still_gets_its_last_window_written(monkeypatch):
-    agg = Aggregator()
+def test_silent_symbol_still_gets_its_last_window_written():
+    now = 50.0
+    agg = Aggregator(clock=lambda: now)
     add_second(agg, 0)
     assert agg.flush()[0] == []
-    later = ra.time.monotonic() + ra.IDLE_CLOSE_S + 1
-    monkeypatch.setattr(ra.time, "monotonic", lambda: later)
+    now += ra.IDLE_CLOSE_S + 1
     assert {m[2] for m in agg.flush()[0]} == {"1s", "5s"}
 
 

@@ -7,6 +7,7 @@ import { ms, RANGE_MS, useMarket, windowSize } from '../store/marketStore'
 import { niceTicks, timeTicks } from '../ticks'
 import type { Anomaly, Metric, Range } from '../types'
 import { Card } from './Card'
+import { Choice } from './Choice'
 
 const RANGES: { value: Range; label: string }[] = [
   { value: '1m', label: '1 min' },
@@ -25,19 +26,7 @@ export function ChartControls() {
   const select = useMarket((s) => s.select)
   return (
     <div className="flex flex-wrap items-center gap-3 text-sm">
-      <div role="group" aria-label="Time range" className="flex rounded-md border border-line bg-surface p-0.5">
-        {RANGES.map(({ value, label }) => (
-          <button
-            key={value}
-            type="button"
-            aria-pressed={range === value}
-            onClick={() => select({ range: value })}
-            className={`cursor-pointer rounded px-3 py-1 ${range === value ? 'bg-hover font-semibold' : 'text-ink-2 hover:text-ink'}`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <Choice label="Time range" options={RANGES} value={range} onChange={(range) => select({ range })} />
       <label className="flex items-center gap-2">
         <span className="text-ink-2">Symbol</span>
         <select

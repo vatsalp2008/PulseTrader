@@ -1,8 +1,8 @@
 import { create } from 'zustand'
-import { liveSource } from '../data/liveSource'
 import type { MarketSource } from '../data/MarketSource'
 import { recordedSource } from '../demo/recorded'
 import { DEMO } from '../demo/replay'
+import { marketSource } from '../replay/kafkaReplay'
 import type { Anomaly, Health, Metric, Prices, Range, SymbolSummary } from '../types'
 
 export const RANGE_MS: Record<Range, number> = { '1m': 60_000, '5m': 300_000, '1h': 3_600_000 }
@@ -71,6 +71,8 @@ export function createMarketStore(source: MarketSource) {
     // Live rows that arrive while the chart is loading. Held back so they don't
     // mix with the previous selection, which stays on screen until then.
     let pending: Metric[] = []
+    // Goes up on a rewind. Answers to questions from before it are ignored.
+    let era = 0
 
     const addRecent = (rows: Metric[]) =>
       set(({ recent }) => {
@@ -112,7 +114,8 @@ export function createMarketStore(source: MarketSource) {
       const { symbol, range } = get()
       if (!symbol) return
       // Ignore an answer if the user has since picked something else.
-      const current = () => get().symbol === symbol && get().range === range
+      const asked = era
+      const current = () => era === asked && get().symbol === symbol && get().range === range
       pending = []
       set({ seriesLoading: true })
       try {
@@ -124,12 +127,13 @@ export function createMarketStore(source: MarketSource) {
         })
       } catch (error) {
         if (current()) set({ series: [], seriesLoading: false })
-        fail(error)
+        if (era === asked) fail(error)
       }
     }
 
     /** Runs on every (re)connect, so gaps from an outage get filled in. */
     const loadHistory = async () => {
+      const asked = era
       try {
         const [summaries, recent, volume, anomalies, health] = await Promise.all([
           source.symbols(),
@@ -138,6 +142,7 @@ export function createMarketStore(source: MarketSource) {
           source.anomalies(),
           source.health(),
         ])
+        if (era !== asked) return
         set((state) => ({
           summaries: Object.fromEntries(summaries.map((s) => [s.symbol, s])),
           symbol: state.symbol ?? summaries[0]?.symbol ?? null,
@@ -149,7 +154,7 @@ export function createMarketStore(source: MarketSource) {
         addAnomalies(anomalies)
         await loadSeries()
       } catch (error) {
-        fail(error)
+        if (era === asked) fail(error)
       }
     }
 
@@ -181,8 +186,13 @@ export function createMarketStore(source: MarketSource) {
           },
           onAnomalies: addAnomalies,
           onHealth: (health) => set({ health }),
-          onRewind: (quietMs) =>
-            set({ live: null, recent: {}, series: [], volume: [], anomalies: [], lastUpdate: Date.now() - quietMs }),
+          onRewind: (quietMs) => {
+            era++
+            set({
+              live: null, recent: {}, series: [], seriesLoading: false, volume: [], anomalies: [],
+              lastUpdate: Date.now() - quietMs,
+            })
+          },
           onConnected: (connected) => {
             set({ connected })
             if (connected) void loadHistory()
@@ -197,4 +207,4 @@ export function createMarketStore(source: MarketSource) {
   })
 }
 
-export const useMarket = createMarketStore(DEMO ? recordedSource : liveSource)
+export const useMarket = createMarketStore(DEMO ? recordedSource : marketSource)

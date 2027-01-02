@@ -8,8 +8,8 @@ export interface FeedHandlers {
   onHealth(health: Health): void
   onConnected(connected: boolean): void
   /**
-   * A recording jumped to another point, so everything received so far is void.
-   * At that point, metrics had last arrived `quietMs` ago.
+   * The data now comes from another point in time, so everything received so far
+   * is void. At that point, metrics had last arrived `quietMs` ago.
    */
   onRewind(quietMs: number): void
 }

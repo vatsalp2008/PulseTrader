@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from enum import IntEnum
 from typing import Literal
 
 from pydantic import BaseModel
@@ -108,3 +109,20 @@ class Health(BaseModel):
     connected_clients: int
     # None until the first report, a few seconds after the API starts.
     pipeline: Pipeline | None = None
+
+
+class ReplaySpeed(IntEnum):     # not a Literal, which would refuse the "2" in a URL
+    NORMAL = 1
+    DOUBLE = 2
+    FIVE_TIMES = 5
+
+
+class ReplayRange(BaseModel):
+    """The first and last minute a replay can start from."""
+    earliest: datetime
+    latest: datetime
+
+
+class ReplayControl(BaseModel):
+    """What a viewer can send during a replay."""
+    speed: ReplaySpeed

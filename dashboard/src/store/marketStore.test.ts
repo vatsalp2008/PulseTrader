@@ -180,3 +180,17 @@ test('health reports replace each other', async () => {
   feed.onHealth({ status: 'stale', data_age_seconds: 20, pipeline: null })
   expect(store.getState().health?.status).toBe('stale')
 })
+
+test('answers from before a rewind are ignored', async () => {
+  const store = await connected()
+  let answer!: (rows: Metric[]) => void
+  source.metrics.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+  feed.onConnected(true)                                   // asks for the newest history
+  feed.onRewind(0)
+  feed.onConnected(true)
+  await settle()
+  answer([metric(50)])
+  await settle()
+  expect(store.getState().recent).toEqual({})
+  expect(store.getState().seriesLoading).toBe(false)
+})

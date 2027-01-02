@@ -1,17 +1,20 @@
-import type { MarketSource } from './MarketSource'
+import type { FeedHandlers, MarketSource } from './MarketSource'
 import { reconnectingSocket } from './reconnectingSocket'
 
-async function get<T>(path: string, params: Record<string, string> = {}): Promise<T> {
+export async function get<T>(path: string, params: Record<string, string> = {}): Promise<T> {
   const response = await fetch(`${path}?${new URLSearchParams(params)}`)
   if (!response.ok) throw new Error(`${path} returned ${response.status}`)
   return response.json() as Promise<T>
 }
 
-function socketUrl(path: string): string {
+export function socketUrl(path: string): string {
   const url = new URL(path, window.location.href)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   return url.href
 }
+
+export const healthFeed = (onHealth: FeedHandlers['onHealth']) =>
+  reconnectingSocket(socketUrl('/ws/health'), (d) => onHealth(JSON.parse(d)), () => {})
 
 /** The running PulseTrader API. */
 export const liveSource: MarketSource = {
@@ -34,7 +37,7 @@ export const liveSource: MarketSource = {
       reconnectingSocket(socketUrl('/ws/prices'), (d) => onPrices(JSON.parse(d)), () => {}),
       reconnectingSocket(socketUrl('/ws/metrics'), (d) => onMetrics(JSON.parse(d)), track('metrics')),
       reconnectingSocket(socketUrl('/ws/anomalies'), (d) => onAnomalies(JSON.parse(d)), track('anomalies')),
-      reconnectingSocket(socketUrl('/ws/health'), (d) => onHealth(JSON.parse(d)), () => {}),
+      healthFeed(onHealth),
     ]
     return () => stops.forEach((stop) => stop())
   },

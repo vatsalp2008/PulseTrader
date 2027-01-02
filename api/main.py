@@ -1,4 +1,4 @@
-"""PulseTrader API: REST for initial page load, WebSockets for live updates.
+"""PulseTrader API: REST for initial page load, WebSockets for live updates and replays.
 
 Run (host):   uvicorn api.main:app --port 8000
 Run (docker): handled by the `api` compose service.
@@ -11,16 +11,20 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Annotated
 
+from confluent_kafka import KafkaException
 from fastapi import (
     Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect,
 )
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, generate_latest
+from pydantic import AwareDatetime
 
-from api import db
+from api import db, replay
 from api.health import DelayTracker, HealthMonitor, report
 from api.live import Channel, tail
 from api.metrics import DelayHistogram, PriceDelayCollector, ReportCollector
-from api.models import Anomaly, Health, Metric, Pipeline, Range, SymbolSummary
+from api.models import (
+    Anomaly, Health, Metric, Pipeline, Range, ReplayRange, ReplaySpeed, SymbolSummary,
+)
 from api.prices import PriceDelays, PriceFeed
 
 _DURATION = re.compile(r"([1-9]\d{0,3})([smh])")
@@ -100,24 +104,27 @@ def parse_since(since: Annotated[str, Query(examples=["15m"])] = "1h") -> timede
 
 Db = Annotated[object, Depends(get_db)]
 Symbol = Annotated[str | None, Query(pattern=r"^[A-Z.]{1,10}$")]
+At = Annotated[AwareDatetime | None, Query(description="What was known at this time. Now, if left out.")]
 
 
 @app.get("/api/symbols")
-async def get_symbols(conn: Db) -> list[SymbolSummary]:
-    return await db.symbols(conn)
+async def get_symbols(conn: Db, at: At = None) -> list[SymbolSummary]:
+    return await db.symbols(conn, at)
 
 
 @app.get("/api/metrics")
-async def get_metrics(conn: Db, window: Range = "5m", symbol: Symbol = None) -> list[Metric]:
-    return await db.metrics(conn, window, symbol)
+async def get_metrics(
+    conn: Db, window: Range = "5m", symbol: Symbol = None, at: At = None
+) -> list[Metric]:
+    return await db.metrics(conn, window, symbol, at)
 
 
 @app.get("/api/volume")
 async def get_volume(
-    conn: Db, since: Annotated[timedelta, Depends(parse_since)]
+    conn: Db, since: Annotated[timedelta, Depends(parse_since)], at: At = None
 ) -> list[Metric]:
     """1-minute windows for every symbol, for the heatmap."""
-    return await db.volume(conn, since)
+    return await db.volume(conn, since, at)
 
 
 @app.get("/api/anomalies")
@@ -126,8 +133,18 @@ async def get_anomalies(
     since: Annotated[timedelta, Depends(parse_since)],
     symbol: Symbol = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 200,
+    at: At = None,
 ) -> list[Anomaly]:
-    return await db.anomalies(conn, since, symbol, limit)
+    return await db.anomalies(conn, since, symbol, limit, at)
+
+
+@app.get("/api/replay")
+async def get_replay_range() -> ReplayRange | None:
+    """Which minutes Kafka still has all the trades for."""
+    try:
+        return await asyncio.to_thread(replay.available)
+    except KafkaException as error:
+        raise HTTPException(503, "can't reach Kafka") from error
 
 
 @app.get("/api/health")
@@ -165,6 +182,12 @@ async def ws_anomalies(ws: WebSocket) -> None:
 @app.websocket("/ws/health")
 async def ws_health(ws: WebSocket) -> None:
     await _stream(ws, ws.app.state.health)
+
+
+@app.websocket("/ws/replay")
+async def ws_replay(ws: WebSocket, start: AwareDatetime, speed: ReplaySpeed = 1) -> None:
+    """Past trades, calculated again. Send {"speed": 5} to change the speed."""
+    await replay.play(ws, ws.app.state.pool, start, speed)
 
 
 async def _stream(ws: WebSocket, channel: Channel) -> None:

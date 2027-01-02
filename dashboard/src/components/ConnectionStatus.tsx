@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { DEMO } from '../demo/replay'
+import { useKafkaReplay } from '../replay/kafkaReplay'
 import { useMarket } from '../store/marketStore'
 
 const STALE_MS = 10_000
@@ -20,8 +21,12 @@ export function useFeed(): { feed: Feed; quietSeconds: number } {
 }
 
 export function ConnectionStatus({ feed, quietSeconds }: { feed: Feed; quietSeconds: number }) {
-  const { icon, color, text } = {
-    live: { icon: '●', color: 'text-good', text: DEMO ? 'Replaying' : 'Live' },
+  const replaying = useKafkaReplay((s) => s.at !== null)
+  const failed = useKafkaReplay((s) => s.error !== null)
+  const { icon, color, text } = failed ? { icon: '✕', color: 'text-critical', text: 'Replay stopped' } : {
+    live: replaying || DEMO
+      ? { icon: '●', color: 'text-series-1', text: 'Replaying' }
+      : { icon: '●', color: 'text-good', text: 'Live' },
     waiting: { icon: '○', color: 'text-ink-2', text: 'Waiting for data' },
     stale: { icon: '▲', color: 'text-warning', text: `Stale: no new data for ${quietSeconds}s` },
     offline: DEMO
