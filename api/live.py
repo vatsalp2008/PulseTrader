@@ -1,6 +1,6 @@
 """Live feed: new database rows, fanned out to WebSocket clients.
 
-One task polls TimescaleDB once a second however many clients are connected.
+One task polls TimescaleDB four times a second however many clients are connected.
 Reading the tables (not Kafka) means the feed works the same whether the Python
 aggregator or the Flink jobs are writing them.
 """
@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 log = logging.getLogger("pulsetrader.live")
 
-POLL_SECONDS = 1.0
+POLL_SECONDS = 0.25
 # Each poll re-reads from this long before the newest row seen and skips rows
 # already sent, because rows don't become visible in time order (symbols are
 # written at different moments). Measured from the newest row, not from now: after
@@ -27,22 +27,28 @@ CLIENT_QUEUE_SIZE = 30
 
 
 class Client:
-    def __init__(self) -> None:
-        self.queue: asyncio.Queue[str] = asyncio.Queue(CLIENT_QUEUE_SIZE)
+    def __init__(self, queue_size: int) -> None:
+        self.queue: asyncio.Queue[str] = asyncio.Queue(queue_size)
         self.too_slow = asyncio.Event()
 
 
 class Channel:
-    """Fans messages out to clients. One slow client never delays the others."""
+    """Fans messages out to clients. One slow client never delays the others.
 
-    def __init__(self) -> None:
+    With `latest_only`, each message replaces the one before it, so a client that
+    falls behind skips to the newest. Otherwise it would miss something, and is
+    disconnected so that it reloads.
+    """
+
+    def __init__(self, latest_only: bool = False) -> None:
+        self._latest_only = latest_only
         self._clients: set[Client] = set()
 
     def __len__(self) -> int:
         return len(self._clients)
 
     def join(self) -> Client:
-        client = Client()
+        client = Client(1 if self._latest_only else CLIENT_QUEUE_SIZE)
         self._clients.add(client)
         return client
 
@@ -51,6 +57,8 @@ class Channel:
 
     def publish(self, message: str) -> None:
         for client in list(self._clients):
+            if self._latest_only and client.queue.full():
+                client.queue.get_nowait()
             try:
                 client.queue.put_nowait(message)
             except asyncio.QueueFull:
@@ -59,24 +67,26 @@ class Channel:
 
 
 class NewRows:
-    """Filters an overlapping read down to rows not seen before."""
+    """Filters an overlapping read down to what hasn't been sent yet."""
 
     def __init__(self, key: Callable[[BaseModel], tuple]) -> None:
         self._key = key
-        self._seen: dict[tuple, datetime] = {}
+        self._seen: dict[tuple, BaseModel] = {}
 
-    def take(self, rows: list) -> list:
-        fresh = []
+    def take(self, rows: list) -> tuple[list, list]:
+        """(new rows, rows that changed since they were sent)"""
+        new, corrected = [], []
         for row in rows:
             key = self._key(row)
-            if key not in self._seen:
-                self._seen[key] = row.time
-                fresh.append(row)
+            sent = self._seen.get(key)
+            if sent != row:
+                self._seen[key] = row
+                (new if sent is None else corrected).append(row)
         if rows:
             # Rows that have left the overlap can't be read again.
             oldest = min(r.time for r in rows)
-            self._seen = {k: t for k, t in self._seen.items() if t >= oldest}
-        return fresh
+            self._seen = {k: r for k, r in self._seen.items() if r.time >= oldest}
+        return new, corrected
 
 
 def message(rows: list) -> str:
@@ -90,7 +100,7 @@ async def tail(
     poll_seconds: float = POLL_SECONDS,
     on_new: Callable[[list], None] = lambda rows: None,
 ) -> None:
-    """Publish new rows forever. Survives database outages.
+    """Publish new and corrected rows forever. Survives database outages.
 
     `fetch(since)` returns rows for windows that ended after `since`.
     """
@@ -100,13 +110,13 @@ async def tail(
     while True:
         try:
             rows = await fetch(since)
-            fresh = new_rows.take(rows)
+            new, corrected = new_rows.take(rows)
             if rows:
                 since = max(since, max(r.time for r in rows) - OVERLAP)
             # The first read is history, which clients load over REST.
-            if fresh and primed:
-                channel.publish(message(fresh))
-                on_new(fresh)
+            if primed and (new or corrected):
+                channel.publish(message(new + corrected))
+                on_new(new)
             primed = True
         except Exception:
             log.exception("live feed read failed; retrying")

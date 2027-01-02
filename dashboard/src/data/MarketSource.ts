@@ -1,6 +1,8 @@
-import type { Anomaly, Health, Metric, Range, SymbolSummary } from '../types'
+import type { Anomaly, Health, Metric, Prices, Range, SymbolSummary } from '../types'
 
 export interface FeedHandlers {
+  /** Several times a second, ahead of the metrics that will include these trades. */
+  onPrices(prices: Prices): void
   onMetrics(rows: Metric[]): void
   onAnomalies(rows: Anomaly[]): void
   onHealth(health: Health): void

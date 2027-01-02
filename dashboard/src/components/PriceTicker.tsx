@@ -1,10 +1,27 @@
 import { ALERTS, amount, percent, price } from '../format'
 import { DEMO } from '../demo/replay'
-import { ms, useMarket } from '../store/marketStore'
+import { currentPrice, ms, useMarket } from '../store/marketStore'
 import { Card } from './Card'
 
 /** How long after an alert a symbol is still marked as anomalous. */
 const ACTIVE_MS = 15_000
+
+const NUMBER = 'px-4 py-2 text-right tabular-nums'
+
+/** Its own component, so that a new price doesn't redraw the whole table. */
+function PriceCells({ symbol, reference }: { symbol: string; reference: number }) {
+  const now = useMarket((s) => currentPrice(s, symbol)) ?? reference
+  const change = now / reference - 1
+  return (
+    <>
+      <td className={NUMBER}>{price(now)}</td>
+      <td className={`${NUMBER} ${change >= 0 ? 'text-up' : 'text-down'}`}>
+        <span aria-hidden className="mr-1 text-xs">{change >= 0 ? '▲' : '▼'}</span>
+        {percent(change)}
+      </td>
+    </>
+  )
+}
 
 export function PriceTicker() {
   const summaries = useMarket((s) => s.summaries)
@@ -17,19 +34,16 @@ export function PriceTicker() {
     const windows = recent[summary.symbol] ?? []
     const last = windows.at(-1)
     const volume = windows.reduce((sum, w) => sum + w.volume, 0)
-    const lastPrice = last?.avg_price ?? summary.last_price
     const now = last ? ms(last) : Date.parse(summary.last_time)
     return {
       symbol: summary.symbol,
-      price: lastPrice,
-      change: lastPrice / summary.reference_price - 1,
+      reference: summary.reference_price,
       vwap: volume ? windows.reduce((sum, w) => sum + w.vwap * w.volume, 0) / volume : null,
       volume,
       alert: anomalies.findLast((a) => a.symbol === summary.symbol && now - ms(a) < ACTIVE_MS),
     }
   })
 
-  const number = 'px-4 py-2 text-right tabular-nums'
   return (
     <Card title="Prices" aside="Change is over the past hour. VWAP and volume cover 1 minute.">
       <div className="overflow-x-auto">
@@ -56,13 +70,9 @@ export function PriceTicker() {
                     {r.symbol}
                   </button>
                 </th>
-                <td className={number}>{price(r.price)}</td>
-                <td className={`${number} ${r.change >= 0 ? 'text-up' : 'text-down'}`}>
-                  <span aria-hidden className="mr-1 text-xs">{r.change >= 0 ? '▲' : '▼'}</span>
-                  {percent(r.change)}
-                </td>
-                <td className={number}>{r.vwap === null ? '–' : price(r.vwap)}</td>
-                <td className={number}>{amount(r.volume)}</td>
+                <PriceCells symbol={r.symbol} reference={r.reference} />
+                <td className={NUMBER}>{r.vwap === null ? '–' : price(r.vwap)}</td>
+                <td className={NUMBER}>{amount(r.volume)}</td>
                 <td className="px-4 py-2">
                   {r.alert ? (
                     <span className="flex items-center gap-2">

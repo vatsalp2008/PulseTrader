@@ -168,6 +168,7 @@ services:
       RAW_TRADES_TOPIC: "raw-trades"
       EVENTS_PER_SECOND: "${SIM_EVENTS_PER_SECOND:-10000}"
       ANOMALY_MEAN_INTERVAL_SECONDS: "${SIM_ANOMALY_INTERVAL:-45}"
+      LATE_TRADE_SHARE: "${SIM_LATE_TRADE_SHARE:-0}"
       # SEED: "42"   # uncomment for a deterministic run
     restart: unless-stopped
 

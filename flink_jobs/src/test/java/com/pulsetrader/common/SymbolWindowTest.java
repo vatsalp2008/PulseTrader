@@ -35,11 +35,17 @@ class SymbolWindowTest {
             .withTimestampAssigner((trade, time) -> trade.getTimestamp());
 
     private static List<SymbolWindow> run(Duration size, ProcessedTrade... input) throws Exception {
+        return run(size, Duration.ZERO, input);
+    }
+
+    private static List<SymbolWindow> run(Duration size, Duration corrections, ProcessedTrade... input)
+            throws Exception {
         StreamExecutionEnvironment env = Jobs.environment(Duration.ofSeconds(5));
         env.setParallelism(1);
         DataStream<ProcessedTrade> trades = env.fromData(input).assignTimestampsAndWatermarks(EVERY_TRADE);
         List<SymbolWindow> windows = new ArrayList<>();
-        try (CloseableIterator<SymbolWindow> results = SymbolWindow.tumbling(trades, size).executeAndCollect()) {
+        try (CloseableIterator<SymbolWindow> results =
+                SymbolWindow.tumbling(trades, size, corrections).executeAndCollect()) {
             results.forEachRemaining(windows::add);
         }
         windows.sort(Comparator.comparing((SymbolWindow w) -> w.symbol).thenComparing(w -> w.start));
@@ -73,6 +79,19 @@ class SymbolWindowTest {
                 processed("AAPL", T0 + 3_100, 100, 1, Side.BUY),   // closes the first window
                 processed("AAPL", T0 + 300, 100, 1, Side.BUY));    // too late
         assertEquals(List.of(2L, 1L, 1L), windows.stream().map(w -> w.stats.count).toList());
+    }
+
+    @Test
+    void lateTradeCorrectsAWindowAlreadySent() throws Exception {
+        List<SymbolWindow> windows = run(Duration.ofSeconds(1), Duration.ofSeconds(1),
+                processed("AAPL", T0 + 100, 100, 1, Side.BUY),
+                processed("AAPL", T0 + 3_100, 100, 1, Side.BUY),   // first result of the first window
+                processed("AAPL", T0 + 200, 400, 1, Side.BUY),     // corrects it
+                processed("AAPL", T0 + 4_100, 100, 1, Side.BUY),
+                processed("AAPL", T0 + 300, 100, 1, Side.BUY));    // too late even for that
+        List<SymbolWindow> first = windows.stream().filter(w -> w.start == T0).toList();
+        assertEquals(List.of(1L, 2L), first.stream().map(w -> w.stats.count).toList());
+        assertEquals(List.of(100.0, 250.0), first.stream().map(w -> w.stats.averagePrice()).toList());
     }
 
     @Test

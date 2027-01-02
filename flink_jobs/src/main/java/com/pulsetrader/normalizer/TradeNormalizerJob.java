@@ -11,6 +11,7 @@ import org.apache.flink.connector.kafka.sink.KafkaRecordSerializationSchema;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
 
 /**
  * Job 1: raw-trades -> processed-trades, with rejects to dead-letter-queue.
@@ -31,6 +32,7 @@ public final class TradeNormalizerJob {
                 .setGroupId("pulsetrader-normalizer")
                 .setStartingOffsets(KafkaIo.resume())
                 .setDeserializer(new TradeDeserializer(KafkaIo.REGISTRY))
+                .setProperty(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, KafkaIo.FETCH_WAIT_MS)
                 .build();
 
         SingleOutputStreamOperator<NormalizedTrade> trades = env

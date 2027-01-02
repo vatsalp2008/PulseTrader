@@ -4,8 +4,9 @@ from datetime import datetime, timedelta, timezone
 
 from prometheus_client import CollectorRegistry
 
-from api.metrics import DelayHistogram, ReportCollector
+from api.metrics import DelayHistogram, PriceDelayCollector, ReportCollector
 from api.models import Health, Pipeline, Rejected, Stage
+from api.prices import PriceDelays
 from tests.test_live import row
 
 
@@ -59,5 +60,15 @@ def test_delay_histogram_counts_one_second_windows():
     window = row(0).model_copy(update={"time": ended_4s_ago})
     DelayHistogram(registry).observe([window, window.model_copy(update={"window_size": "1m"})])
     assert registry.get_sample_value("pulsetrader_delay_seconds_count") == 1
-    assert registry.get_sample_value("pulsetrader_delay_seconds_bucket", {"le": "3.75"}) == 0
-    assert registry.get_sample_value("pulsetrader_delay_seconds_bucket", {"le": "4.25"}) == 1
+    assert registry.get_sample_value("pulsetrader_delay_seconds_bucket", {"le": "3.5"}) == 0
+    assert registry.get_sample_value("pulsetrader_delay_seconds_bucket", {"le": "5.0"}) == 1
+
+
+def test_price_delays_become_a_histogram():
+    registry, delays = CollectorRegistry(), PriceDelays()
+    registry.register(PriceDelayCollector(delays))
+    delays.observe([1_000_000 - ms for ms in (4, 12, 12, 70)], now=1_000)
+    value = lambda name, **labels: registry.get_sample_value(f"pulsetrader_price_delay_seconds_{name}", labels)
+    assert [value("bucket", le=le) for le in ("0.005", "0.015", "0.06", "0.08")] == [1, 3, 3, 4]
+    assert value("count") == 4
+    assert value("sum") == 0.098

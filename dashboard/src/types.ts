@@ -26,6 +26,13 @@ export interface Anomaly {
   description: string
 }
 
+/** The newest trade price of every symbol. */
+export interface Prices {
+  /** When the newest of them entered Kafka, in ms. */
+  entered: number
+  prices: Record<string, number>
+}
+
 export interface SymbolSummary {
   symbol: string
   last_price: number
@@ -64,6 +71,8 @@ export interface Pipeline {
   rejected: Rejected | null
   /** Seconds from the end of a 1s window until it was sent here. */
   delay: { p50: number; p95: number; p99: number; windows: number } | null
+  /** Milliseconds from a trade entering Kafka until its price was sent here. */
+  price_delay: { p50_ms: number; p95_ms: number; p99_ms: number; trades: number } | null
 }
 
 export interface Health {

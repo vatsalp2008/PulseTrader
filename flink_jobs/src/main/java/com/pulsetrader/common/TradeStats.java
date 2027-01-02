@@ -13,6 +13,16 @@ public class TradeStats {
     public double notional;
     public long buys;
 
+    TradeStats copy() {
+        TradeStats copy = new TradeStats();
+        copy.count = count;
+        copy.quantity = quantity;
+        copy.priceSum = priceSum;
+        copy.notional = notional;
+        copy.buys = buys;
+        return copy;
+    }
+
     public double averagePrice() {
         return priceSum / count;
     }

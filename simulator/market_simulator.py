@@ -12,6 +12,7 @@ Run (docker): handled by the `simulator` compose service.
 """
 from __future__ import annotations
 
+import heapq
 import math
 import signal
 import time
@@ -133,6 +134,32 @@ class Pacer:
         self._next += self._interval
 
 
+class LateTrades:
+    """Holds a small share of trades back, and releases them out of order."""
+
+    def __init__(self, rng: np.random.Generator, share: float, max_delay_ms: int) -> None:
+        self._rng = rng
+        self._share = share
+        self._max_delay_ms = max_delay_ms
+        self._held: list[tuple[int, int, dict]] = []
+        self.count = 0
+
+    def hold(self, trade: dict) -> bool:
+        """True if the trade should not be sent yet."""
+        if not self._share or self._rng.random() >= self._share:
+            return False
+        self.count += 1     # also keeps the heap from comparing trades
+        due = trade["timestamp"] + int(self._rng.integers(1, self._max_delay_ms + 1))
+        heapq.heappush(self._held, (due, self.count, trade))
+        return True
+
+    def due(self, now_ms: float) -> list[dict]:
+        ready = []
+        while self._held and self._held[0][0] <= now_ms:
+            ready.append(heapq.heappop(self._held)[2])
+        return ready
+
+
 class DeliveryStats:
     def __init__(self) -> None:
         self.delivered = 0
@@ -161,7 +188,8 @@ def _build_producer(stats: DeliveryStats) -> SerializingProducer:
             "key.serializer": StringSerializer("utf_8"),
             "value.serializer": _build_serializer(),
             # Throughput-oriented producer tuning for a single broker.
-            "linger.ms": 20,
+            # Live prices wait for this, so it is short.
+            "linger.ms": 5,
             "batch.num.messages": 10000,
             "compression.type": "lz4",
             # Keeps each symbol's trades in order and free of duplicates when sends
@@ -190,6 +218,8 @@ def main() -> None:
     generator = TradeGenerator(rng, injector)
     exchanges = {s: config.SYMBOL_PARAMS[s]["exchange"] for s in config.SYMBOLS}
     pacer = Pacer(1.0 / config.BATCHES_PER_SECOND)
+    # Its own random numbers, so that turning it on doesn't change the market.
+    late = LateTrades(np.random.default_rng(config.SEED), config.LATE_TRADE_SHARE, config.LATE_TRADE_MAX_MS)
 
     print(
         f"[simulator] target {config.EVENTS_PER_SECOND}/s across {len(config.SYMBOLS)} symbols "
@@ -223,10 +253,13 @@ def main() -> None:
                     "exchange": exchanges[batch.symbol],
                     "order_type": "LIMIT" if is_limit else "MARKET",
                 }
-                _produce(producer, event, batch.symbol)
+                if not late.hold(event):
+                    _produce(producer, event, batch.symbol)
 
             produced_window += len(batch.prices)
             producer.poll(0)
+        for event in late.due(now_ms):
+            _produce(producer, event, event["symbol"])
 
         _maybe_log_stats(stats, injector, produced_window, last_stats)
         if time.perf_counter() - last_stats >= config.STATS_INTERVAL_SECONDS:
@@ -235,6 +268,8 @@ def main() -> None:
 
         pacer.wait()
 
+    for event in late.due(math.inf):
+        _produce(producer, event, event["symbol"])
     print("[simulator] flushing remaining messages...", flush=True)
     producer.flush(10)
     print(

@@ -80,6 +80,14 @@ class Delay(BaseModel):
     windows: int
 
 
+class PriceDelay(BaseModel):
+    """Milliseconds from a trade entering Kafka until its price was sent to dashboards."""
+    p50_ms: int
+    p95_ms: int
+    p99_ms: int
+    trades: int
+
+
 class Pipeline(BaseModel):
     """None means that part couldn't be read."""
     time: datetime
@@ -87,13 +95,14 @@ class Pipeline(BaseModel):
     stages: list[Stage]
     rejected: Rejected | None
     delay: Delay | None
+    price_delay: PriceDelay | None = None
 
 
 class Health(BaseModel):
     status: Literal["ok", "stale", "no_data"]
     last_metric_time: datetime | None
-    # Age of the newest 1s window. A few seconds is normal: a window must end,
-    # then wait 2s for late trades, before it is written.
+    # Age of the newest 1s window. About two seconds is normal: a window must end
+    # and its trades must be committed before it is written.
     data_age_seconds: float | None
     trades_per_second: float
     connected_clients: int

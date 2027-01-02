@@ -26,7 +26,7 @@ export function App() {
         <div>
           <h1 className="text-xl font-semibold">PulseTrader</h1>
           <p className="text-sm text-ink-2">
-            {DEMO ? 'A real-time streaming pipeline: Kafka, Flink, TimescaleDB' : 'Simulated market data, a few seconds behind real time'}
+            {DEMO ? 'A real-time streaming pipeline: Kafka, Flink, TimescaleDB' : 'Simulated market data. Prices are live; charts and alerts follow a few seconds behind.'}
           </p>
         </div>
         <ConnectionStatus feed={feed} quietSeconds={quietSeconds} />

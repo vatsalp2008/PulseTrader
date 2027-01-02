@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { FeedHandlers, MarketSource } from '../data/MarketSource'
-import type { Anomaly, Health, Metric, SymbolSummary } from '../types'
+import type { Anomaly, Health, Metric, Prices, SymbolSummary } from '../types'
 
 /** Whether this is the online demo (`npm run build:demo`), which has no API. */
 export const DEMO = import.meta.env.MODE === 'demo'
@@ -23,7 +23,7 @@ export interface Recording {
   anomalies: Anomaly[]
   health: Health
   // …and what it sent after that.
-  messages: { at: number; metrics?: Row[]; anomalies?: Anomaly[]; health?: Health }[]
+  messages: { at: number; prices?: Prices; metrics?: Row[]; anomalies?: Anomaly[]; health?: Health }[]
 }
 
 interface ReplayState {
@@ -91,6 +91,7 @@ export function createReplay(load: () => Promise<Recording>) {
           const at = position()
           if (at >= r.length) return jump(0)
           for (let m = r.messages[next]; m && m.at <= at; m = r.messages[++next]) {
+            if (m.prices) handlers.onPrices(m.prices)
             if (m.metrics) handlers.onMetrics(decode(r, m.metrics))
             if (m.anomalies) handlers.onAnomalies(m.anomalies)
             if (m.health) handlers.onHealth(m.health)

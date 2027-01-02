@@ -51,6 +51,12 @@ VOLUME_LOG_MEAN = float(os.getenv("VOLUME_LOG_MEAN", "5.0"))
 VOLUME_LOG_SIGMA = float(os.getenv("VOLUME_LOG_SIGMA", "1.2"))
 MAX_QUANTITY = int(os.getenv("MAX_QUANTITY", "100000"))
 
+# --- Late trades -----------------------------------------------------------
+# Share of trades held back for up to LATE_TRADE_MAX_MS before sending, as if
+# they took a slow route. Off by default. Results count trades up to 2s late.
+LATE_TRADE_SHARE = float(os.getenv("LATE_TRADE_SHARE", "0"))
+LATE_TRADE_MAX_MS = int(os.getenv("LATE_TRADE_MAX_MS", "1500"))
+
 # --- Anomaly injection -----------------------------------------------------
 # Spec calls for ~1 anomaly per 5 minutes (realistic). For a watchable demo the
 # default cadence is shorter; bump ANOMALY_MEAN_INTERVAL_SECONDS to 300 for the

@@ -9,6 +9,7 @@ import pytest
 
 from api import health
 from api.health import DelayTracker, HealthMonitor, Rates, RejectedTail, flink_jobs, stages
+from api.prices import PriceDelays
 from simulator.bad_messages import messages
 from tests.test_live import T0, row
 
@@ -134,7 +135,7 @@ async def test_report_survives_kafka_and_flink_being_down(monkeypatch):
     def down():
         raise ConnectionError("down")
 
-    monitor = HealthMonitor(DelayTracker())
+    monitor = HealthMonitor(DelayTracker(), PriceDelays())
     monkeypatch.setattr(monitor._kafka, "read", down)
     monkeypatch.setattr(monitor._rejected, "read", down)
     published = asyncio.Queue()

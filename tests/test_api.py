@@ -15,6 +15,7 @@ from api import db
 from api.health import DelayTracker, HealthMonitor
 from api.live import Channel
 from api.main import app, get_db
+from api.prices import PriceDelays
 
 
 @pytest.fixture
@@ -38,7 +39,7 @@ async def conn():
 async def client(conn):
     app.dependency_overrides[get_db] = lambda: conn
     app.state.metrics, app.state.anomalies = Channel(), Channel()
-    app.state.monitor = HealthMonitor(DelayTracker())
+    app.state.monitor = HealthMonitor(DelayTracker(), PriceDelays())
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:

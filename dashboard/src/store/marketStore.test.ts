@@ -1,7 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { FeedHandlers, MarketSource } from '../data/MarketSource'
 import type { Anomaly, Metric, Range } from '../types'
-import { createMarketStore } from './marketStore'
+import { createMarketStore, currentPrice } from './marketStore'
 
 const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString()
 
@@ -53,6 +53,30 @@ test('history and live updates overlap without duplicates', async () => {
   expect(store.getState().series.map((m) => m.time)).toEqual([at(1), at(2), at(3)])
   expect(store.getState().recent.AAPL).toHaveLength(3)
   expect(store.getState().anomalies).toHaveLength(2)
+})
+
+test('a corrected window replaces the one shown', async () => {
+  const store = await connected()
+  feed.onMetrics([metric(1), metric(2)])
+  feed.onMetrics([metric(1, 'AAPL', 101)])
+  expect(store.getState().series.map((m) => m.vwap)).toEqual([101, 100])
+  expect(store.getState().recent.AAPL?.map((m) => m.vwap)).toEqual([101, 100])
+})
+
+test('the price shown is the newest trade, unless live prices have stopped', async () => {
+  const store = await connected()
+  const shown = () => currentPrice(store.getState(), 'AAPL')
+  expect(shown()).toBe(1)                                  // from the symbol list
+  feed.onMetrics([metric(5, 'AAPL', 100)])
+  expect(shown()).toBe(100)
+  feed.onPrices({ entered: Date.parse(at(7)), prices: { AAPL: 102 } })
+  expect(shown()).toBe(102)
+  feed.onMetrics([metric(6, 'AAPL', 101)])                 // older than the trade
+  expect(shown()).toBe(102)
+  feed.onMetrics([metric(8, 'AAPL', 103)])
+  expect(shown()).toBe(103)
+  feed.onRewind(0)
+  expect(shown()).toBe(1)
 })
 
 test('windows that arrive out of order are put in order', async () => {

@@ -21,7 +21,7 @@ export const liveSource: MarketSource = {
   anomalies: () => get('/api/anomalies', { since: '1h' }),
   health: () => get('/api/health'),
 
-  subscribe({ onMetrics, onAnomalies, onHealth, onConnected }) {
+  subscribe({ onPrices, onMetrics, onAnomalies, onHealth, onConnected }) {
     // Connected means both market data channels are open.
     const open = { metrics: false, anomalies: false }
     let connected = false
@@ -31,6 +31,7 @@ export const liveSource: MarketSource = {
       if (now !== connected) onConnected((connected = now))
     }
     const stops = [
+      reconnectingSocket(socketUrl('/ws/prices'), (d) => onPrices(JSON.parse(d)), () => {}),
       reconnectingSocket(socketUrl('/ws/metrics'), (d) => onMetrics(JSON.parse(d)), track('metrics')),
       reconnectingSocket(socketUrl('/ws/anomalies'), (d) => onAnomalies(JSON.parse(d)), track('anomalies')),
       reconnectingSocket(socketUrl('/ws/health'), (d) => onHealth(JSON.parse(d)), () => {}),

@@ -29,6 +29,9 @@ export const duration = (seconds: number) =>
   : seconds < 90 ? `${Math.round(seconds)} s`
   : `${Math.round(seconds / 60)} min`
 
+/** The same for very short ones: 18 ms, 1.2 s. */
+export const milliseconds = (ms: number) => (ms < 1000 ? `${ms} ms` : duration(ms / 1000))
+
 /** How unusual it was: sigmas, or for velocity a multiple of the usual rate. */
 export const strength = (a: Anomaly) =>
   a.alert_type === 'TRADE_VELOCITY' ? `${a.z_score.toFixed(1)}\u00d7` : `${a.z_score.toFixed(1)}\u03c3`

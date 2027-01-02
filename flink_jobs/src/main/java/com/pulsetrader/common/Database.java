@@ -18,7 +18,9 @@ public final class Database {
     private Database() {}
 
     public static <T> Sink<T> upsertSink(String sql, JdbcStatementBuilder<T> bind) {
-        String url = "jdbc:postgresql://%s:%s/%s?reWriteBatchedInserts=true&currentSchema=%s".formatted(
+        // Not reWriteBatchedInserts: it merges a batch into one statement, which fails
+        // if a window and its correction are both in it.
+        String url = "jdbc:postgresql://%s:%s/%s?currentSchema=%s".formatted(
                 Env.get("TIMESCALE_HOST", "localhost"),
                 Env.get("TIMESCALE_PORT", "15432"),
                 Env.get("TIMESCALE_DB", "pulsetrader"),

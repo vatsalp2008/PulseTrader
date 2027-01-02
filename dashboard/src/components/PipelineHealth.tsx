@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { amount, count, duration, time } from '../format'
+import { amount, count, duration, milliseconds, time } from '../format'
 import { useMarket } from '../store/marketStore'
 import type { Pipeline, Rejected, Stage, StageState } from '../types'
 import { Card } from './Card'
@@ -35,19 +35,24 @@ export function PipelineHealth() {
   const { rejected } = pipeline
   // Delays are measured on arriving data, so they say nothing while none arrives.
   const delay = health.status === 'ok' ? pipeline.delay : null
+  const priceDelay = health.status === 'ok' ? pipeline.price_delay : null
   const age = health.data_age_seconds
   return (
     <Card title="Pipeline health" aside={<Overall stages={pipeline.stages} />}>
-      <dl className="grid grid-cols-3 gap-3 border-t border-line px-4 py-3">
+      <dl className="grid grid-cols-2 gap-3 border-t border-line px-4 py-3">
         <Stat label="Trades in" value={perSecond(pipeline.ingest_per_second)} />
+        <Stat label="Rejected" value={rejected ? count(rejected.past_hour) : '–'} note="in the past hour" />
         <Stat
-          label="Typical delay" value={delay ? duration(delay.p50) : '–'}
+          label="Live price delay" value={priceDelay ? milliseconds(priceDelay.p50_ms) : '–'}
+          note={priceDelay && `95% under ${milliseconds(priceDelay.p95_ms)}, 99% under ${milliseconds(priceDelay.p99_ms)}`}
+        />
+        <Stat
+          label="Per-second results delay" value={delay ? duration(delay.p50) : '–'}
           note={
             delay ? `95% under ${duration(delay.p95)}, 99% under ${duration(delay.p99)}`
             : age !== null && `newest data is ${duration(age)} old`
           }
         />
-        <Stat label="Rejected" value={rejected ? count(rejected.past_hour) : '–'} note="in the past hour" />
       </dl>
       <StageTable stages={pipeline.stages} />
       <p className="border-t border-line px-4 py-2 text-xs text-ink-2">

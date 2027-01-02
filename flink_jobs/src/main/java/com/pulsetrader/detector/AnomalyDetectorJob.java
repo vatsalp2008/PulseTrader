@@ -27,7 +27,8 @@ public final class AnomalyDetectorJob {
                 Jobs.environment(Duration.ofMillis(Env.getInt("CHECKPOINT_MS", 5_000)));
 
         DataStream<AnomalyAlert> alerts =
-                detect(KafkaIo.processedTrades(env, "pulsetrader-detector"), DetectorSettings.fromEnv());
+                // An alert can't be taken back, so this waits for late trades before scoring.
+                detect(KafkaIo.processedTrades(env, "pulsetrader-detector", KafkaIo.LATENESS), DetectorSettings.fromEnv());
 
         alerts.sinkTo(KafkaIo.exactlyOnceSink(
                         KafkaRecordSerializationSchema.<AnomalyAlert>builder()

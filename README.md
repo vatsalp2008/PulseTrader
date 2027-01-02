@@ -28,7 +28,7 @@ PulseTrader ingests simulated market trade events, processes them in real time w
       │
       ├──▶ [TimescaleDB]      hypertables: trade_metrics, anomaly_events (+ continuous aggregate)
       │
-      └──▶ [FastAPI + WebSocket]  fans out live updates
+      └──▶ [FastAPI + WebSocket]  live prices straight from Kafka · results and alerts from TimescaleDB
                  ▼
            [React Dashboard]  price ticker · VWAP chart · volume heatmap · anomaly feed · health panel
 
@@ -44,7 +44,7 @@ PulseTrader ingests simulated market trade events, processes them in real time w
 - **Avro + Schema Registry from day one** — enforced producer/consumer contracts, backward-compatible schema evolution, compact binary encoding.
 - **TimescaleDB over a generic TSDB** — SQL + hypertables + continuous aggregates for fast dashboard range queries and anomaly-correlation joins.
 
-The [architecture decision records](docs/adr/README.md) explain these and five more, with measurements, what each one cost, and what went wrong on the way.
+The [architecture decision records](docs/adr/README.md) explain these and six more, with measurements, what each one cost, and what went wrong on the way.
 
 ---
 
@@ -57,7 +57,8 @@ Everything ran on one laptop in Docker: one Kafka broker, one Flink worker.
 | Ingestion throughput | 10,000 trades/s | 10,000 trades/s, sustained by one simulator process |
 | Spare capacity | — | ~74,000 trades/s while clearing a backlog of 1.6 million trades |
 | Trades lost or duplicated when a worker is killed | 0 | 0 of 410,000 (`make chaos`) |
-| End-to-end p99 latency | < 50 ms | **Not met:** 4.2 s (median 3.6 s), from the end of a 1s window until the API sends it to the browser. [Why](docs/adr/005-event-time-and-late-trades.md) |
+| Live price delay, p99 | < 50 ms | 36 ms from a trade entering Kafka until the API sends its price, 39 ms until it is on screen. [How](docs/adr/009-show-prices-early.md) |
+| Per-second results delay, p99 | — | 1.5 s from the end of a 1s window (was 4.2 s). These wait for a Kafka transaction to commit |
 | 24-hour chart query, p95 | < 100 ms | 5 ms from the continuous aggregate, 50 ms from a plain table (`make bench-queries`) |
 | Alerts removed by 10s suppression | ~80% | ~60%: 1,748 down to 702 over 228 simulated minutes (`make detector-eval`) |
 | Injected anomalies caught | ≥ 90% | 98–99%, with about 0.1 false alerts a minute (`make detector-eval`) |
@@ -134,7 +135,7 @@ The detector exists twice: in Python (`pipeline/`, quick to experiment with) and
 
 ### Pipeline health
 
-The dashboard's health panel (`/ws/health`, every 5s) shows each stage's status, throughput and consumer lag, the delay until results reach the dashboard, and what was rejected and why.
+The dashboard's health panel (`/ws/health`, every 5s) shows each stage's status, throughput and consumer lag, the delay until prices and results reach the dashboard, and what was rejected and why.
 
 - **A stage counts as running only if it is saving its progress.** Flink takes about 50s to notice a dead worker, and until then reports the job as running with its last known metrics. The panel calls a stage stalled once it hasn't completed a checkpoint for 15s.
 - **Lag comes from Kafka, not from Flink,** because Flink's own figure freezes when a worker dies. Offsets are confirmed at checkpoints, so up to about 5s of lag is normal.
@@ -166,7 +167,7 @@ The panels are the same code as the live dashboard; only the data source differs
 - **Bad messages don't stop the pipeline.** Anything that can't be decoded or fails validation goes to `dead-letter-queue` with a reason, its source offset and the original bytes. An unreachable Schema Registry does stop the job, since the message may be fine, and Flink retries.
 - **Detector memory lives in Flink state, not Redis.** It is checkpointed together with the Kafka offsets, so after a crash it matches the trades being replayed.
 - **Recovery.** If the worker dies, the jobs resume by themselves once it is back. If the job manager dies, run `make jobs`: this single-node setup has no standby, so the new one doesn't know about the jobs until they are redeployed from their checkpoints. Either way, results resume about 15s after the jobs do and then catch up.
-- **Latency has a floor.** Results wait 2s for late trades, plus up to 1s for the normalizer's transaction to commit and up to 1s for the API's next database read. The original 50 ms target can't be met with that wait.
+- **Prices and results travel at different speeds.** The last price goes to the dashboard as soon as a trade is validated. Per-second results wait for their transaction to commit, and are corrected if trades arrive up to 2s late. [Why](docs/adr/009-show-prices-early.md)
 
 ---
 

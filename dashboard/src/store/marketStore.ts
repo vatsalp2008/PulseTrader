@@ -3,7 +3,7 @@ import { liveSource } from '../data/liveSource'
 import type { MarketSource } from '../data/MarketSource'
 import { recordedSource } from '../demo/recorded'
 import { DEMO } from '../demo/replay'
-import type { Anomaly, Health, Metric, Range, SymbolSummary } from '../types'
+import type { Anomaly, Health, Metric, Prices, Range, SymbolSummary } from '../types'
 
 export const RANGE_MS: Record<Range, number> = { '1m': 60_000, '5m': 300_000, '1h': 3_600_000 }
 const MAX_ANOMALIES = 200
@@ -29,8 +29,23 @@ export function latest<T extends { time: string }>(rows: T[], span: number): T[]
   return newest ? rows.filter((row) => ms(row) > ms(newest) - span) : rows
 }
 
+/**
+ * A symbol's price now: its newest trade, or the newest 1s average if the live
+ * prices have stopped and that is more recent.
+ */
+export function currentPrice(
+  { live, recent, summaries }: Pick<MarketState, 'live' | 'recent' | 'summaries'>, symbol: string,
+): number | undefined {
+  const last = recent[symbol]?.at(-1)
+  const traded = live?.prices[symbol]
+  if (traded !== undefined && (!last || live!.entered >= ms(last))) return traded
+  return last?.avg_price ?? summaries[symbol]?.last_price
+}
+
 export interface MarketState {
   summaries: Record<string, SymbolSummary>
+  /** Newest trade prices. */
+  live: Prices | null
   /** Last minute of 1s windows per symbol, for the ticker. */
   recent: Record<string, Metric[]>
   symbol: string | null
@@ -140,6 +155,7 @@ export function createMarketStore(source: MarketSource) {
 
     return {
       summaries: {},
+      live: null,
       recent: {},
       symbol: null,
       range: '5m',
@@ -154,6 +170,7 @@ export function createMarketStore(source: MarketSource) {
 
       start: () =>
         source.subscribe({
+          onPrices: (live) => set({ live }),
           onMetrics: (rows) => {
             set({ lastUpdate: Date.now() })
             addRecent(rows)
@@ -165,7 +182,7 @@ export function createMarketStore(source: MarketSource) {
           onAnomalies: addAnomalies,
           onHealth: (health) => set({ health }),
           onRewind: (quietMs) =>
-            set({ recent: {}, series: [], volume: [], anomalies: [], lastUpdate: Date.now() - quietMs }),
+            set({ live: null, recent: {}, series: [], volume: [], anomalies: [], lastUpdate: Date.now() - quietMs }),
           onConnected: (connected) => {
             set({ connected })
             if (connected) void loadHistory()

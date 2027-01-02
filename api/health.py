@@ -7,12 +7,9 @@ part of the report goes blank.
 from __future__ import annotations
 
 import asyncio
-import io
-import json
 import logging
 import math
 import os
-import struct
 import time
 from collections import Counter, deque
 from datetime import datetime, timezone
@@ -21,15 +18,14 @@ import httpx
 from confluent_kafka import Consumer, KafkaException, TopicPartition
 from confluent_kafka import ConsumerGroupState, ConsumerGroupTopicPartitions, IsolationLevel
 from confluent_kafka.admin import AdminClient, OffsetSpec
-from confluent_kafka.schema_registry import SchemaRegistryClient
-from fastavro import parse_schema, schemaless_reader
 
+from api.avro import Decoder
 from api.models import Delay, Health, Metric, Pipeline, Rejected, RejectedMessage, Stage
+from api.prices import PriceDelays
 
 log = logging.getLogger("pulsetrader.health")
 
 KAFKA = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:19092")
-SCHEMA_REGISTRY = os.getenv("SCHEMA_REGISTRY_URL", "http://localhost:8081")
 FLINK = os.getenv("FLINK_URL", "http://localhost:18082")
 
 POLL_SECONDS = 5.0
@@ -147,8 +143,7 @@ class RejectedTail:
 
     def __init__(self) -> None:
         self._consumer: Consumer | None = None
-        self._registry = SchemaRegistryClient({"url": SCHEMA_REGISTRY})
-        self._schemas: dict[int, dict] = {}
+        self._decode = Decoder()
         self._counts: Counter[tuple[int, str]] = Counter()   # (minute, reason)
         self._latest: deque[RejectedMessage] = deque(maxlen=self.KEEP_LATEST)
 
@@ -210,13 +205,6 @@ class RejectedTail:
             consumer.close()
             raise
         return consumer
-
-    def _decode(self, value: bytes) -> dict:
-        (schema_id,) = struct.unpack(">I", value[1:5])
-        if schema_id not in self._schemas:
-            self._schemas[schema_id] = parse_schema(
-                json.loads(self._registry.get_schema(schema_id).schema_str))
-        return schemaless_reader(io.BytesIO(value[5:]), self._schemas[schema_id])
 
 
 async def flink_jobs(http: httpx.AsyncClient) -> dict[str, dict]:
@@ -310,9 +298,10 @@ def report(freshness: dict, pipeline: Pipeline | None, clients: int) -> Health:
 class HealthMonitor:
     """Collects a report every few seconds and publishes it."""
 
-    def __init__(self, delays: DelayTracker) -> None:
+    def __init__(self, delays: DelayTracker, price_delays: PriceDelays) -> None:
         self.pipeline: Pipeline | None = None
         self._delays = delays
+        self._price_delays = price_delays
         self._kafka = KafkaProgress()
         self._rejected = RejectedTail()
         self._failing: set[str] = set()
@@ -332,6 +321,7 @@ class HealthMonitor:
                         stages=stages(kafka, flink),
                         rejected=rejected,
                         delay=self._delays.summary(),
+                        price_delay=self._price_delays.summary(),
                     )
                     await self._attempt("health report", publish(self.pipeline))
                     await asyncio.sleep(poll_seconds)

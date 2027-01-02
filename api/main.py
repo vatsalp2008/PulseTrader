@@ -19,8 +19,9 @@ from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, generate_l
 from api import db
 from api.health import DelayTracker, HealthMonitor, report
 from api.live import Channel, tail
-from api.metrics import DelayHistogram, ReportCollector
+from api.metrics import DelayHistogram, PriceDelayCollector, ReportCollector
 from api.models import Anomaly, Health, Metric, Pipeline, Range, SymbolSummary
+from api.prices import PriceDelays, PriceFeed
 
 _DURATION = re.compile(r"([1-9]\d{0,3})([smh])")
 _UNITS = {"s": "seconds", "m": "minutes", "h": "hours"}
@@ -33,13 +34,15 @@ async def lifespan(app: FastAPI):
     app.state.metrics = Channel()
     app.state.anomalies = Channel()
     app.state.health = Channel()
-    delays = DelayTracker()
-    app.state.monitor = monitor = HealthMonitor(delays)
+    app.state.prices = Channel(latest_only=True)
+    delays, price_delays = DelayTracker(), PriceDelays()
+    app.state.monitor = monitor = HealthMonitor(delays, price_delays)
 
     app.state.registry = registry = CollectorRegistry()
     histogram = DelayHistogram(registry)
     newest_report: Health | None = None
     registry.register(ReportCollector(lambda: newest_report))
+    registry.register(PriceDelayCollector(price_delays))
 
     async def publish_health(pipeline: Pipeline) -> None:
         nonlocal newest_report
@@ -50,6 +53,12 @@ async def lifespan(app: FastAPI):
         delays.observe(rows)
         histogram.observe(rows)
 
+    def send_prices(message: str, entered: list[int]) -> None:
+        app.state.prices.publish(message)
+        price_delays.observe(entered)
+
+    prices = PriceFeed(send_prices)
+    prices.start()
     tasks = [
         asyncio.create_task(tail(
             lambda since: db.metrics_since(pool, since),
@@ -65,6 +74,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(monitor.run(publish_health)),
     ]
     yield
+    await asyncio.to_thread(prices.stop)
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
@@ -140,6 +150,11 @@ async def prometheus_metrics(request: Request) -> Response:
 @app.websocket("/ws/metrics")
 async def ws_metrics(ws: WebSocket) -> None:
     await _stream(ws, ws.app.state.metrics)
+
+
+@app.websocket("/ws/prices")
+async def ws_prices(ws: WebSocket) -> None:
+    await _stream(ws, ws.app.state.prices)
 
 
 @app.websocket("/ws/anomalies")

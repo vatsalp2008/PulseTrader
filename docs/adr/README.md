@@ -12,5 +12,6 @@ Why PulseTrader is built the way it is, including what each choice cost and wher
 | [006](006-alert-suppression.md) | Suppress repeat alerts for 10 seconds |
 | [007](007-dead-letter-queue.md) | Send rejected messages to a dead-letter queue |
 | [008](008-detector-state-in-flink.md) | Keep detector baselines in Flink, not Redis |
+| [009](009-show-prices-early.md) | Show prices early, and settle results later |
 
 Numbers come from one laptop running everything in Docker, with one Kafka broker and one Flink worker. Each record says how to reproduce its figures where there is a command for it.

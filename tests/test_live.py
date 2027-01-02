@@ -11,10 +11,10 @@ from api.models import Metric
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
-def row(second, symbol="AAPL"):
+def row(second, symbol="AAPL", trades=1):
     return Metric(
         time=T0 + timedelta(seconds=second), symbol=symbol, window_size="1s", vwap=1.0,
-        trade_count=1, volume=1, buy_ratio=0.5, avg_price=1.0,
+        trade_count=trades, volume=1, buy_ratio=0.5, avg_price=1.0,
     )
 
 
@@ -24,14 +24,21 @@ def key(r):
 
 def test_overlapping_reads_yield_each_row_once():
     new = NewRows(key)
-    assert new.take([row(1), row(2)]) == [row(1), row(2)]
-    assert new.take([row(1), row(2), row(3)]) == [row(3)]
+    assert new.take([row(1), row(2)]) == ([row(1), row(2)], [])
+    assert new.take([row(1), row(2), row(3)]) == ([row(3)], [])
 
 
 def test_row_that_appears_late_is_still_delivered():
     new = NewRows(key)
     new.take([row(1), row(3)])
-    assert new.take([row(1), row(2), row(3)]) == [row(2)]
+    assert new.take([row(1), row(2), row(3)]) == ([row(2)], [])
+
+
+def test_corrected_row_is_delivered_again_once():
+    new = NewRows(key)
+    new.take([row(1), row(2)])
+    assert new.take([row(1, trades=5), row(2)]) == ([], [row(1, trades=5)])
+    assert new.take([row(1, trades=5), row(2)]) == ([], [])
 
 
 def test_memory_is_bounded_by_the_overlap():
@@ -50,6 +57,15 @@ def test_slow_client_is_dropped_without_affecting_others():
     assert slow.too_slow.is_set()
     assert not healthy.too_slow.is_set()
     assert len(channel) == 1
+
+
+def test_latest_only_client_that_falls_behind_gets_the_newest():
+    channel = Channel(latest_only=True)
+    client = channel.join()
+    for i in range(100):
+        channel.publish(str(i))
+    assert client.queue.get_nowait() == "99"
+    assert client.queue.empty() and not client.too_slow.is_set()
 
 
 @pytest.fixture
@@ -81,6 +97,21 @@ async def test_tail_sends_new_rows_but_not_history(run_tail):
     sent = json.loads(await asyncio.wait_for(client.queue.get(), 1))
     assert [r["time"] for r in sent] == ["2026-01-01T00:00:02Z"]
     assert client.queue.empty()
+
+
+async def test_only_the_first_version_of_a_window_counts_towards_the_delay():
+    channel, counted = Channel(), []
+    client = channel.join()
+    reads = iter([[], [row(1)], [row(1, trades=2)]])
+
+    async def fetch(since):
+        return next(reads, [])
+
+    task = asyncio.create_task(tail(fetch, key, channel, poll_seconds=0, on_new=counted.extend))
+    sent = [json.loads(await asyncio.wait_for(client.queue.get(), 1))[0]["trade_count"] for _ in range(2)]
+    task.cancel()
+    assert sent == [1, 2]
+    assert counted == [row(1)]
 
 
 async def test_tail_recovers_from_a_database_outage(run_tail):
