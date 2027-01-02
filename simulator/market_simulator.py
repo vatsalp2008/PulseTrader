@@ -17,7 +17,9 @@ import math
 import signal
 import time
 import uuid
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import numpy as np
 from confluent_kafka import SerializingProducer
@@ -26,7 +28,7 @@ from confluent_kafka.schema_registry.avro import AvroSerializer
 from confluent_kafka.serialization import StringSerializer
 
 from simulator import config
-from simulator.anomaly_injector import AnomalyInjector
+from simulator.anomaly_injector import MARKET_RESET, AnomalyInjector, Episode
 
 _RUNNING = True
 
@@ -50,9 +52,13 @@ class TradeGenerator:
     same model the live simulator uses, faster than real time.
     """
 
-    def __init__(self, rng: np.random.Generator, injector: AnomalyInjector) -> None:
+    def __init__(
+        self, rng: np.random.Generator, injector: AnomalyInjector,
+        on_anomaly: Callable[[Episode], None] = lambda episode: None,
+    ) -> None:
         self._rng = rng
         self._injector = injector
+        self._on_anomaly = on_anomaly
         params = [config.SYMBOL_PARAMS[s] for s in config.SYMBOLS]
         self._prices = {s: p["base_price"] for s, p in config.SYMBOL_PARAMS.items()}
         self._weights = np.array([p["weight"] for p in params])
@@ -66,7 +72,9 @@ class TradeGenerator:
 
     def next_batch(self, now_ms: int) -> list[TradeBatch]:
         rng = self._rng
-        self._injector.maybe_start(now_ms)
+        episode = self._injector.maybe_start(now_ms)
+        if episode is not None:
+            self._on_anomaly(episode)
 
         # Advance each symbol's price one GBM step.
         steps = np.exp(self._drift + self._diffusion * rng.standard_normal(len(config.SYMBOLS)))
@@ -174,11 +182,28 @@ class DeliveryStats:
             self.delivered += 1
 
 
-def _build_serializer() -> AvroSerializer:
+class AnswerKey:
+    """Reports each injected anomaly as it starts, for `make backtest HISTORY=...`."""
+
+    def __init__(self) -> None:
+        self._producer = SerializingProducer({
+            "bootstrap.servers": config.KAFKA_BOOTSTRAP,
+            "value.serializer": _build_serializer(config.INJECTED_ANOMALY_SCHEMA),
+            "enable.idempotence": True,
+        })
+
+    def report(self, episode: Episode) -> None:
+        self._producer.produce(config.INJECTED_ANOMALIES_TOPIC, value=asdict(episode), timestamp=episode.start_ms)
+        self._producer.poll(0)
+
+    def close(self) -> None:
+        self._producer.flush(5)
+
+
+def _build_serializer(schema: Path) -> AvroSerializer:
     sr = SchemaRegistryClient({"url": config.SCHEMA_REGISTRY_URL})
-    schema_str = config.TRADE_EVENT_SCHEMA.read_text()
     # Default subject strategy => "raw-trades-value"; auto-registers on first use.
-    return AvroSerializer(sr, schema_str)
+    return AvroSerializer(sr, schema.read_text())
 
 
 def _build_producer(stats: DeliveryStats) -> SerializingProducer:
@@ -186,7 +211,7 @@ def _build_producer(stats: DeliveryStats) -> SerializingProducer:
         {
             "bootstrap.servers": config.KAFKA_BOOTSTRAP,
             "key.serializer": StringSerializer("utf_8"),
-            "value.serializer": _build_serializer(),
+            "value.serializer": _build_serializer(config.TRADE_EVENT_SCHEMA),
             # Throughput-oriented producer tuning for a single broker.
             # Live prices wait for this, so it is short.
             "linger.ms": 5,
@@ -213,9 +238,11 @@ def main() -> None:
         mean_interval_seconds=config.ANOMALY_MEAN_INTERVAL_SECONDS,
         batches_per_second=config.BATCHES_PER_SECOND,
         enabled=config.ANOMALY_ENABLED,
+        long_share=config.LONG_ANOMALY_SHARE,
     )
 
-    generator = TradeGenerator(rng, injector)
+    answers = AnswerKey()
+    generator = TradeGenerator(rng, injector, answers.report)
     exchanges = {s: config.SYMBOL_PARAMS[s]["exchange"] for s in config.SYMBOLS}
     pacer = Pacer(1.0 / config.BATCHES_PER_SECOND)
     # Its own random numbers, so that turning it on doesn't change the market.
@@ -227,6 +254,9 @@ def main() -> None:
         f"(anomalies {'on' if config.ANOMALY_ENABLED else 'off'})",
         flush=True,
     )
+
+    started = int(time.time() * 1000)
+    answers.report(Episode(MARKET_RESET, "*", started, started))
 
     produced_window = 0
     last_stats = time.perf_counter()
@@ -272,6 +302,7 @@ def main() -> None:
         _produce(producer, event, event["symbol"])
     print("[simulator] flushing remaining messages...", flush=True)
     producer.flush(10)
+    answers.close()
     print(
         f"[simulator] done. delivered={stats.delivered} errors={stats.errors} "
         f"anomalies_started={injector.started_count}",

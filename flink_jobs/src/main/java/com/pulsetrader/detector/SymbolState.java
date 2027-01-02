@@ -9,4 +9,8 @@ public class SymbolState {
     public Long lastPriceAlert;
     public Long lastVolumeAlert;
     public Long lastVelocityAlert;
+    /** Start of the newest window that was anomalous in each way, alert or not; null if none was. */
+    public Long lastPriceAnomaly;
+    public Long lastVolumeAnomaly;
+    public Long lastVelocityAnomaly;
 }

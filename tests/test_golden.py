@@ -8,8 +8,10 @@ import csv
 
 import pytest
 
+from pipeline.aggregator import alert_row
+from pipeline.backtest import History, detect
+from pipeline.detector import DetectorSettings
 from pipeline.export_golden import GOLDEN_DIR
-from pipeline.reference_aggregator import Aggregator, SymbolState, WindowAcc
 
 
 def read(name):
@@ -18,12 +20,12 @@ def read(name):
 
 
 def test_detector_reproduces_golden_alerts():
-    agg, states, got = Aggregator(), {}, []
-    for w in read("windows.csv"):
-        acc = WindowAcc(count=int(w["count"]), sum_qty=int(w["sum_qty"]), sum_price=float(w["sum_price"]))
-        state = states.setdefault(w["symbol"], SymbolState())
-        start = int(w["start_ms"])
-        got += [(w["symbol"], start, *a[2:]) for a in agg._detect(w["symbol"], state, start, acc)]
+    windows = [
+        (w["symbol"], int(w["start_ms"]), int(w["count"]), int(w["sum_qty"]), float(w["sum_price"]))
+        for w in read("windows.csv")
+    ]
+    got = [(a.symbol, a.start_ms, *alert_row(a)[2:])
+           for a in detect(History(windows, [], minutes=10), DetectorSettings())]
 
     want = read("alerts.csv")
     assert len(got) == len(want) > 50

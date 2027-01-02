@@ -1,8 +1,8 @@
 """Windowing and detection logic, without Kafka or a database."""
 import pytest
 
-from pipeline import reference_aggregator as ra
-from pipeline.reference_aggregator import Aggregator, is_valid
+from pipeline import aggregator as ra
+from pipeline.aggregator import Aggregator, is_valid
 
 T0 = 1_700_000_000_000  # a whole 5s boundary
 
@@ -116,14 +116,45 @@ def test_each_anomaly_raises_only_its_own_alert(change, kind):
     assert [a[2] for a in alerts] == [kind]
 
 
-def test_repeat_alerts_are_suppressed_for_ten_seconds():
+def alert_seconds(alerts, since):
+    return [(a[0] - ra.ts_to_dt(T0)).total_seconds() - since for a in alerts]
+
+
+def test_an_anomaly_alerts_once_until_ten_seconds_pass_without_it():
     agg = Aggregator()
     s = warm_up(agg)
-    for offset in (0, 3, 6, 11):
+    for offset in (0, 3, 6, 15, 25):
         add_second(agg, s + offset, price=105.0)
     _, alerts = agg.flush(force=True)
-    assert [a[0] for a in alerts] == [ra.ts_to_dt(T0 + (s + o) * 1000) for o in (0, 11)]
-    assert agg.suppressed == 2
+    assert alert_seconds(alerts, s) == [0, 25]
+    assert agg.detector.suppressed == 3
+
+
+def test_an_anomaly_that_is_not_over_alerts_again_after_a_minute():
+    agg = Aggregator()
+    s = warm_up(agg)
+    for second in range(120):
+        add_second(agg, s + second, price=105.0 if second % 5 == 0 else 100.0)
+    _, alerts = agg.flush(force=True)
+    assert alert_seconds(alerts, s) == [0, 60]
+
+
+def test_the_end_of_a_long_anomaly_is_not_an_anomaly():
+    agg = Aggregator()
+    s = warm_up(agg)
+    for second in range(90):
+        add_second(agg, s + second, price=105.0 if second < 30 else 100.0)
+    _, alerts = agg.flush(force=True)
+    assert alert_seconds(alerts, s) == [0]
+
+
+@pytest.mark.parametrize("trades, surge", [(300, True), (20, False)])
+def test_average_size_is_trusted_less_when_there_are_few_trades(trades, surge):
+    agg = Aggregator()
+    s = warm_up(agg, qty=100)
+    add_second(agg, s, qty=180, n=trades)
+    _, alerts = agg.flush(force=True)
+    assert [a[2] for a in alerts] == ["VOLUME_SURGE"] * surge
 
 
 def test_lasting_price_change_becomes_the_new_normal():

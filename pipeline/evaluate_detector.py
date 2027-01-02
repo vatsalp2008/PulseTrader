@@ -1,7 +1,8 @@
-"""Measure the detector against anomalies the simulator injected on purpose.
+"""Measure the detector trade by trade, on short anomalies only.
 
 Runs the real market model and the real Aggregator faster than real time, with
 no Kafka or database, and compares alerts with the known injected episodes.
+backtest.py answers more questions, faster, but starts from finished windows.
 
     make detector-eval
 """
@@ -14,7 +15,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from pipeline.reference_aggregator import SUPPRESS_MS, Aggregator
+from pipeline.aggregator import Aggregator
+from pipeline.detector import DetectorSettings
 from simulator import config
 from simulator.anomaly_injector import AnomalyInjector, Episode
 from simulator.market_simulator import TradeGenerator
@@ -91,7 +93,7 @@ def run(seed: int, seconds: int, mean_interval_s: float = 20.0) -> Result:
             alerts += agg.flush()[1]
     alerts += agg.flush(force=True)[1]
     result = score(injector.episodes, alerts, seconds)
-    result.raised, result.suppressed = len(alerts), agg.suppressed
+    result.raised, result.suppressed = len(alerts), agg.detector.suppressed
     return result
 
 
@@ -142,7 +144,7 @@ def main() -> None:
     print(f"{'ALL':<16}{total.injected.total():>9}{total.caught.total():>8}{total.recall:>8.0%}"
           f"{total.false_alerts.total():>14}  ({total.false_per_minute:.2f}/min)")
     before = total.raised + total.suppressed
-    print(f"{SUPPRESS_MS / 1000:g}s suppression: {before} alerts without it, {total.raised} with it "
+    print(f"{DetectorSettings.from_env().suppress_ms / 1000:g}s suppression: {before} alerts without it, {total.raised} with it "
           f"({total.suppressed / before:.0%} fewer)")
     for line in total.missed[:15]:
         print("missed:", line)

@@ -18,17 +18,27 @@ TimescaleDB, with two hypertables (`trade_metrics`, `anomaly_events`), a 7-day r
 
 ## Consequences
 
-Measured with `make bench-queries` on 24 hours of data (841,208 rows), one client, warm cache:
+Measured with `make bench-queries` on 24 hours of data (841,224 rows), one client, warm cache:
 
 | Query | Median | 95% |
 |---|---|---|
-| Dashboard, slowest of its four queries | 9.7 ms | 12.6 ms |
-| 24h chart, plain table without an index | 30.3 ms | 50.5 ms |
-| 24h chart, plain table with an index | 17.1 ms | 30.9 ms |
-| 24h chart, hypertable | 7.7 ms | 17.2 ms |
-| 24h chart, continuous aggregate | 2.4 ms | 5.1 ms |
+| Dashboard, slowest of its four queries | 8.0 ms | 10.4 ms |
+| 24h chart, plain table without an index | 23.2 ms | 27.1 ms |
+| 24h chart, plain table with an index | 13.4 ms | 15.6 ms |
+| 24h chart, hypertable | 5.0 ms | 6.3 ms |
+| 24h chart, continuous aggregate | 1.1 ms | 1.5 ms |
 
-- The rollup makes a 24-hour chart about 13 times faster than a plain table. But at this size plain PostgreSQL would also have been fast enough. The stronger reasons are retention, rollups and standard SQL without extra services.
+- The rollup makes a 24-hour chart about 20 times faster than a plain table. But at this size plain PostgreSQL would also have been fast enough. The stronger reasons are retention, rollups and standard SQL without extra services.
+- **The large saving is in what gets stored, not in where.** The simplest design has no stream processing: store every trade, and add them up when someone opens a chart. The same benchmark does that in plain PostgreSQL:
+
+  | One symbol's chart | Median | 95% |
+  |---|---|---|
+  | 10 minutes of trades (6 million, 0.4 GB) | 0.2 s | 0.3 s |
+  | 30 minutes (18 million, 1.1 GB) | 0.5 s | 0.7 s |
+  | 1 hour (36 million, 2.2 GB) | 1.3 s | 3.5 s |
+  | **1 hour, from the stored 5-second windows** | 3 ms | 4 ms |
+
+  The time grows with the number of trades. A day of them would be about 50 GB, which this machine has no room to test. An index on symbol and time didn't help: each symbol is an eighth of the table.
 - The gap should widen with more history, since the rollup reads 288 rows a day per symbol however much raw data there is. We haven't measured that.
 - The dashboard shows an hour at most, so nothing uses the rollup yet.
 - Its `avg_vwap` is a plain average of 5-second VWAPs, not weighted by volume. A true 5-minute VWAP would need the weighted sums.

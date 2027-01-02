@@ -1,0 +1,15 @@
+{
+  "type": "record",
+  "name": "InjectedAnomaly",
+  "namespace": "com.pulsetrader.avro",
+  "doc": "An anomaly the simulator put into the market on purpose: the answer key for backtests.",
+  "fields": [
+    { "name": "kind",          "type": "string", "doc": "An AlertType, or MARKET_RESET when the simulator starts" },
+    { "name": "symbol",        "type": "string", "doc": "* for MARKET_RESET" },
+    { "name": "start_ms",      "type": "long",   "doc": "Epoch milliseconds" },
+    { "name": "end_ms",        "type": "long",   "doc": "Epoch milliseconds" },
+    { "name": "price_mult",    "type": "double" },
+    { "name": "volume_mult",   "type": "double" },
+    { "name": "velocity_mult", "type": "double" }
+  ]
+}

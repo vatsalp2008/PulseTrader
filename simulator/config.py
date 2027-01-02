@@ -12,6 +12,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_DIR = Path(os.getenv("SCHEMA_DIR", str(REPO_ROOT / "schemas")))
 TRADE_EVENT_SCHEMA = SCHEMA_DIR / "trade_event.avsc"
+INJECTED_ANOMALY_SCHEMA = SCHEMA_DIR / "injected_anomaly.avsc"
 
 # --- Symbols & per-symbol price model --------------------------------------
 # base_price : seeded starting price
@@ -63,6 +64,8 @@ LATE_TRADE_MAX_MS = int(os.getenv("LATE_TRADE_MAX_MS", "1500"))
 # realistic setting.
 ANOMALY_MEAN_INTERVAL_SECONDS = float(os.getenv("ANOMALY_MEAN_INTERVAL_SECONDS", "45"))
 ANOMALY_ENABLED = os.getenv("ANOMALY_ENABLED", "true").lower() == "true"
+# Share of anomalies that last 5 to 30 seconds instead of up to 5.
+LONG_ANOMALY_SHARE = float(os.getenv("LONG_ANOMALY_SHARE", "0.25"))
 
 # --- Determinism -----------------------------------------------------------
 # Empty => nondeterministic. Set an int for reproducible runs/tests.
@@ -73,6 +76,8 @@ SEED: int | None = int(_seed) if _seed else None
 KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:19092")
 SCHEMA_REGISTRY_URL = os.getenv("SCHEMA_REGISTRY_URL", "http://localhost:8081")
 RAW_TRADES_TOPIC = os.getenv("RAW_TRADES_TOPIC", "raw-trades")
+# What was injected and when, to judge the detector by. Nothing in the pipeline reads it.
+INJECTED_ANOMALIES_TOPIC = os.getenv("INJECTED_ANOMALIES_TOPIC", "injected-anomalies")
 
 # How often to log a throughput line.
 STATS_INTERVAL_SECONDS = float(os.getenv("STATS_INTERVAL_SECONDS", "2.0"))

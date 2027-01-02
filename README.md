@@ -59,9 +59,10 @@ Everything ran on one laptop in Docker: one Kafka broker, one Flink worker.
 | Trades lost or duplicated when a worker is killed | 0 | 0 of 410,000 (`make chaos`) |
 | Live price delay, p99 | < 50 ms | 36 ms from a trade entering Kafka until the API sends its price, 39 ms until it is on screen. [How](docs/adr/009-show-prices-early.md) |
 | Per-second results delay, p99 | — | 1.5 s from the end of a 1s window (was 4.2 s). These wait for a Kafka transaction to commit |
-| 24-hour chart query, p95 | < 100 ms | 5 ms from the continuous aggregate, 50 ms from a plain table (`make bench-queries`) |
-| Alerts removed by 10s suppression | ~80% | ~60%: 1,748 down to 702 over 228 simulated minutes (`make detector-eval`) |
-| Injected anomalies caught | ≥ 90% | 98–99%, with about 0.1 false alerts a minute (`make detector-eval`) |
+| 24-hour chart query, p95 | < 100 ms | 2 ms from the continuous aggregate, 27 ms from a plain table (`make bench-queries`) |
+| 1-hour chart query, p95 | — | 4 ms from the stored windows, 3.5 s adding up the 36 million trades on request |
+| Repeat alerts removed | ~80% | 85%, leaving one alert for each anomaly. 60% for anomalies up to 5 s, which have little to repeat. [Why](docs/adr/006-alert-suppression.md) |
+| Injected anomalies caught | ≥ 90% | 98%, with 0.05 false alerts a minute (`make backtest`) |
 
 ---
 
@@ -91,10 +92,10 @@ Run `make jobs` again after changing job code (it upgrades in place from a savep
 pulsetrader/
 ├── simulator/      Python market simulator (GBM prices, lognormal volume, anomaly injection)
 ├── flink_jobs/     Java 17 Flink jobs: normalizer, windowed aggregator, anomaly detector
-├── pipeline/       Python reference aggregator: windowed metrics + anomaly detection
+├── pipeline/       Python reference aggregator, anomaly detector and backtest
 ├── api/            FastAPI + WebSocket server: TimescaleDB queries and the pipeline health report
 ├── dashboard/      React 19 + TypeScript dashboard (Recharts, D3, Zustand, Tailwind)
-├── schemas/        Avro schemas (trade_event, processed_trade, anomaly_alert, dead_letter)
+├── schemas/        Avro schemas for every Kafka topic
 ├── infra/          docker-compose, TimescaleDB init, Prometheus + Grafana config
 ├── tests/          pytest suites for the Python services, and the failure test (make chaos)
 ├── benchmarks/     database query benchmark
@@ -121,17 +122,22 @@ This repo is built milestone by milestone; each milestone is independently runna
 
 The detector scores each symbol's 1-second windows against its recent history. An earlier version scored single trades, which at ~1,000 trades/sec per symbol raised about 98 alerts a minute from ordinary noise.
 
-`make detector-eval` runs the simulator's market model offline and compares alerts with the anomalies it injected. Over 354 simulated minutes at 10,000 trades/sec, using random seeds not used for tuning:
+**Backtesting** means running the detector over past data to see what it catches and what it gets wrong. That needs an answer key, so the simulator reports each anomaly it injects to a topic of its own, `injected-anomalies`, which nothing in the pipeline reads.
 
-| Anomaly | Injected | Caught |
-|---|---|---|
-| Price spike | 344 | 98% |
-| Trade velocity | 332 | 99% |
-| Volume surge | 360 | 99% |
+- `make backtest` uses simulated data, hours of it in about 30 seconds. It compares thresholds on one set of random seeds and reports the result on another.
+- `make backtest HISTORY=6h` uses what the running pipeline stored, scores the alerts it really raised, and checks that running the detector again raises the same ones.
 
-That came with 0.05 false alerts a minute. These results are for simulated anomalies, which are larger and cleaner than real market events.
+On 348 simulated minutes at 10,000 trades/sec:
 
-The detector exists twice: in Python (`pipeline/`, quick to experiment with) and in Java (`flink_jobs/`, the production path). Both test suites check the same 4,800 recorded windows and must raise the same 60 alerts.
+| Anomaly | Injected | Caught | False alerts |
+|---|---|---|---|
+| Price spike | 216 | 98% | 16 |
+| Trade velocity | 246 | 98% | 0 |
+| Volume surge | 234 | 97% | 2 |
+
+13 of the 15 misses came within 10 seconds of another anomaly of the same kind in the same symbol, and so counted as part of it. These results are for simulated anomalies, which are larger and cleaner than real market events. [How the settings were chosen](docs/adr/006-alert-suppression.md)
+
+The detector exists twice: in Python (`pipeline/detector.py`, quick to experiment with) and in Java (`flink_jobs/`, the production path). Both test suites check the same 4,800 recorded windows and must raise the same 72 alerts.
 
 ### Pipeline health
 

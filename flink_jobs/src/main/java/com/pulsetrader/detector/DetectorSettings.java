@@ -3,7 +3,7 @@ package com.pulsetrader.detector;
 import com.pulsetrader.common.Env;
 import java.io.Serializable;
 
-/** Detection thresholds. Defaults match pipeline/reference_aggregator.py. */
+/** Detection thresholds. Defaults match pipeline/detector.py. */
 public record DetectorSettings(
         /** EWMA weight of each new window; about one minute of 1s windows. */
         double baselineAlpha,
@@ -20,11 +20,13 @@ public record DetectorSettings(
         int velocityFloor,
         /** After this many anomalous windows in a row, accept the new level as normal. */
         int rebaseWindows,
-        /** Minimum gap between alerts of one type for one symbol. */
-        long suppressMs) implements Serializable {
+        /** An anomaly is over once this long passes without it... */
+        long suppressMs,
+        /** ...and one that isn't over alerts again this often. */
+        long repeatMs) implements Serializable {
 
     public static final DetectorSettings DEFAULTS =
-            new DetectorSettings(0.033, 20, 3.0, 2.5, 0.0005, 0.20, 3.0, 200, 10, 10_000);
+            new DetectorSettings(0.033, 20, 3.0, 2.5, 0.0005, 0.20, 3.0, 200, 60, 10_000, 60_000);
 
     /** Read in main() and shipped with the job, so every task uses the same values. */
     public static DetectorSettings fromEnv() {
@@ -39,6 +41,7 @@ public record DetectorSettings(
                 Env.getDouble("VELOCITY_MULT", d.velocityMultiple),
                 Env.getInt("VELOCITY_FLOOR", d.velocityFloor),
                 Env.getInt("REBASE_WINDOWS", d.rebaseWindows),
-                Env.getInt("SUPPRESS_MS", (int) d.suppressMs));
+                Env.getInt("SUPPRESS_MS", (int) d.suppressMs),
+                Env.getInt("REPEAT_MS", (int) d.repeatMs));
     }
 }

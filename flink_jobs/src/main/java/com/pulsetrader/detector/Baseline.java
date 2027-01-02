@@ -5,7 +5,10 @@ public class Baseline {
     public long windows;
     public double mean;
     public double variance;
+    /** Length of the anomaly in progress, in windows, and the level it is at. */
     public int anomalousRun;
+    public double shiftedMean;
+    public double shiftedVariance;
 
     /** Standard deviations from the mean, treating the deviation as at least {@code sdFloor} x mean. */
     double z(double value, double sdFloor) {
@@ -15,25 +18,29 @@ public class Baseline {
 
     /**
      * Learns from a normal window. Anomalous ones are left out so they can't hide the
-     * next anomaly, unless they persist: then this is the new normal, and we start over.
+     * next anomaly, unless they persist: then the level they are at is the new normal.
      */
     void observe(double value, boolean anomalous, DetectorSettings settings) {
-        if (anomalous && ++anomalousRun < settings.rebaseWindows()) {
+        double alpha = settings.baselineAlpha();
+        if (!anomalous) {
+            anomalousRun = 0;
+            variance = windows == 0 ? 0 : nextVariance(variance, value - mean, alpha);
+            mean = windows == 0 ? value : mean + alpha * (value - mean);
+            windows++;
             return;
         }
-        if (anomalous) {
-            windows = 0;
+        shiftedVariance = anomalousRun == 0 ? 0 : nextVariance(shiftedVariance, value - shiftedMean, alpha);
+        shiftedMean = anomalousRun == 0 ? value : shiftedMean + alpha * (value - shiftedMean);
+        anomalousRun++;
+        if (anomalousRun >= settings.rebaseWindows()) {
+            windows = anomalousRun;
+            mean = shiftedMean;
+            variance = shiftedVariance;
+            anomalousRun = 0;
         }
-        anomalousRun = 0;
-        if (windows == 0) {
-            mean = value;
-            variance = 0;
-        } else {
-            double alpha = settings.baselineAlpha();
-            double delta = value - mean;
-            mean += alpha * delta;
-            variance = (1 - alpha) * (variance + alpha * delta * delta);
-        }
-        windows++;
+    }
+
+    private static double nextVariance(double variance, double delta, double alpha) {
+        return (1 - alpha) * (variance + alpha * delta * delta);
     }
 }

@@ -8,7 +8,8 @@ Three episode types match the detector's three rules:
 
 Injected magnitudes are approximate, not calibrated to an exact sigma: the
 detector decides what crosses its thresholds. Episodes are time-bounded and at
-most one is active per symbol at a time.
+most one is active per symbol at a time. Most last up to 5 seconds, and a share
+of them (`long_share`) 5 to 30.
 
 The injector is pure with respect to its RNG (inject a seeded numpy Generator
 for deterministic tests).
@@ -23,12 +24,17 @@ PRICE_SPIKE = "PRICE_SPIKE"
 VOLUME_SURGE = "VOLUME_SURGE"
 TRADE_VELOCITY = "TRADE_VELOCITY"
 EPISODE_TYPES = (PRICE_SPIKE, VOLUME_SURGE, TRADE_VELOCITY)
+# Reported when the simulator starts: every price jumps back to its base. Not an
+# injected anomaly, but it looks like one in every symbol.
+MARKET_RESET = "MARKET_RESET"
+LONG_SECONDS = (5.0, 30.0)
 
 
 @dataclass
 class Episode:
     kind: str
     symbol: str
+    start_ms: int
     end_ms: int
     price_mult: float = 1.0
     volume_mult: float = 1.0
@@ -43,10 +49,12 @@ class AnomalyInjector:
         mean_interval_seconds: float = 45.0,
         batches_per_second: int = 20,
         enabled: bool = True,
+        long_share: float = 0.0,
     ) -> None:
         self._symbols = symbols
         self._rng = rng
         self._enabled = enabled
+        self._long_share = long_share
         # Per-batch probability of starting an episode such that the expected
         # gap between episodes is ~mean_interval_seconds.
         batches_per_interval = max(mean_interval_seconds * batches_per_second, 1.0)
@@ -68,6 +76,8 @@ class AnomalyInjector:
         symbol = str(self._rng.choice(free))
         kind = str(self._rng.choice(EPISODE_TYPES))
         episode = self._build(kind, symbol, now_ms)
+        if self._rng.random() < self._long_share:
+            episode.end_ms = now_ms + int(self._rng.uniform(*LONG_SECONDS) * 1000)
         self._active[symbol] = episode
         self.started_count += 1
         return episode
@@ -78,19 +88,19 @@ class AnomalyInjector:
             direction = 1.0 if r.random() < 0.5 else -1.0
             magnitude = r.uniform(0.02, 0.05)  # 2-5% jump
             return Episode(
-                kind=kind, symbol=symbol,
+                kind=kind, symbol=symbol, start_ms=now_ms,
                 end_ms=now_ms + int(r.uniform(300, 1000)),
                 price_mult=1.0 + direction * magnitude,
             )
         if kind == VOLUME_SURGE:
             return Episode(
-                kind=kind, symbol=symbol,
+                kind=kind, symbol=symbol, start_ms=now_ms,
                 end_ms=now_ms + int(r.uniform(500, 1500)),
                 volume_mult=float(r.uniform(8.0, 12.0)),
             )
         # TRADE_VELOCITY
         return Episode(
-            kind=kind, symbol=symbol,
+            kind=kind, symbol=symbol, start_ms=now_ms,
             end_ms=now_ms + int(r.uniform(2000, 5000)),
             velocity_mult=float(r.uniform(30.0, 50.0)),
         )

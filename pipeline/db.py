@@ -5,13 +5,12 @@ Thin wrapper over psycopg2 with batched inserts into the two hypertables.
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
 
 import psycopg2
 from psycopg2.extras import execute_values
 
 
-def _dsn() -> dict:
+def dsn() -> dict:
     return {
         "host": os.getenv("TIMESCALE_HOST", "localhost"),
         "port": int(os.getenv("TIMESCALE_PORT", "15432")),
@@ -21,13 +20,9 @@ def _dsn() -> dict:
     }
 
 
-def ts_to_dt(epoch_ms: int) -> datetime:
-    return datetime.fromtimestamp(epoch_ms / 1000.0, tz=timezone.utc)
-
-
 class TimescaleWriter:
     def __init__(self) -> None:
-        self._conn = psycopg2.connect(**_dsn())
+        self._conn = psycopg2.connect(**dsn())
         self._conn.autocommit = True
 
     def write_metrics(self, rows: list[tuple]) -> None:

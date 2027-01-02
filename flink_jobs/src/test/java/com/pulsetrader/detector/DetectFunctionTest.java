@@ -48,7 +48,9 @@ class DetectFunctionTest {
             after.open();
             after.processElement(Trades.quietWindow(35, 105), 0); // within 10s: suppressed
             assertTrue(after.extractOutputValues().isEmpty());
-            after.processElement(Trades.quietWindow(41, 105), 0); // baseline was kept, so still a spike
+            after.processElement(Trades.quietWindow(41, 105), 0); // within 10s of that: still the same one
+            assertTrue(after.extractOutputValues().isEmpty());
+            after.processElement(Trades.quietWindow(52, 105), 0); // baseline was kept, so still a spike
             List<AnomalyAlert> alerts = after.extractOutputValues();
             assertEquals(1, alerts.size());
             assertEquals(AlertType.PRICE_SPIKE, alerts.get(0).getAlertType());
@@ -68,6 +70,19 @@ class DetectFunctionTest {
             }
         }
         assertEquals(ids[0], ids[1]);
+    }
+
+    @Test
+    void anomalyThatIsNotOverAlertsAgainAfterAMinute() throws Exception {
+        try (var h = harness()) {
+            h.open();
+            warmUp(h);
+            for (int second = 30; second < 150; second++) {
+                h.processElement(Trades.quietWindow(second, second % 5 == 0 ? 105 : 100), 0);
+            }
+            assertEquals(List.of(30, 90), h.extractOutputValues().stream()
+                    .map(alert -> (int) (alert.getTimestamp() - Trades.T0) / 1000).toList());
+        }
     }
 
     @Test

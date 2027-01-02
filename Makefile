@@ -18,10 +18,12 @@ PROMETHEUS := prom/prometheus:v3.17.0
 
 # Kafka topics: name:partitions
 TOPICS := raw-trades:8 processed-trades:8 anomaly-alerts:3 dead-letter-queue:1
+# What the simulator injected: the answer key for backtests. Kept for 7 days, like the metrics.
+ANSWER_KEY := injected-anomalies
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down reset topics ps logs simulate jobs api dashboard test test-python test-java test-alerts test-dashboard lag health aggregate detector-eval jobs-stop schema golden bad-messages chaos bench-queries demo demo-record
+.PHONY: help up down reset topics ps logs simulate jobs api dashboard test test-python test-java test-alerts test-dashboard lag health aggregate backtest detector-eval jobs-stop schema golden bad-messages chaos bench-queries demo demo-record
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -44,6 +46,8 @@ topics: ## Create Kafka topics (idempotent)
 		$(KAFKA) --create --if-not-exists --topic $$name --partitions $$parts --replication-factor 1 >/dev/null && \
 		echo "topic ready: $$name ($$parts partitions)"; \
 	done
+	@$(KAFKA) --create --if-not-exists --topic $(ANSWER_KEY) --partitions 1 --replication-factor 1 \
+		--config retention.ms=604800000 >/dev/null && echo "topic ready: $(ANSWER_KEY) (1 partition, 7 days)"
 
 down: ## Stop all containers (keep data volumes)
 	$(COMPOSE_ALL) down
@@ -114,6 +118,9 @@ bench-queries: ## Time the dashboard's database queries on 24 hours of data
 
 golden: ## Regenerate the test data shared by the Python and Java detectors
 	$(UV_RUN) python -m pipeline.export_golden
+
+backtest: ## Score the detector on past data: simulated, or stored with HISTORY=6h
+	$(UV_RUN) python -m pipeline.backtest $(if $(HISTORY),--history $(HISTORY))
 
 detector-eval: ## Measure detector recall and false alerts against injected anomalies
 	$(UV_RUN) python -m pipeline.evaluate_detector
